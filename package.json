@@ -6,7 +6,9 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "build:web": "node node_modules/expo/bin/cli export -p web",
+    "deploy": "bash deploy/deploy.sh"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
