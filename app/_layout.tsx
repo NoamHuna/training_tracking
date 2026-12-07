@@ -1,10 +1,16 @@
 import { useEffect } from 'react';
 import { Stack } from 'expo-router';
-import { I18nManager } from 'react-native';
+import { I18nManager, Platform } from 'react-native';
 
 export default function RootLayout() {
   useEffect(() => {
-    I18nManager.forceRTL(true);
+    if (Platform.OS === 'web') {
+      // בדפדפן הכיוון נקבע ברמת המסמך
+      document.documentElement.dir = 'rtl';
+      document.documentElement.lang = 'he';
+    } else {
+      I18nManager.forceRTL(true);
+    }
   }, []);
 
   return (

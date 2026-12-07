@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, TextInput, Modal, Pressable, SectionList,
+  TextInput, Modal, Pressable, SectionList,
   InputAccessoryView, Keyboard, Platform,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
@@ -9,6 +9,7 @@ import { getPrograms, saveProgram, getSessionsByProgram, deleteSession, buildPla
 import { Program, Exercise, WorkoutSession } from '../../src/types';
 import { colors, spacing, radius, font } from '../../src/theme';
 import { EXERCISE_BANK } from '../../src/exerciseBank';
+import { confirmDelete } from '../../src/dialogs';
 
 let idCounter = Date.now();
 const newId = () => String(++idCounter);
@@ -98,32 +99,22 @@ export default function ProgramScreen() {
   };
 
   const removeExercise = (exId: string, exName: string) => {
-    Alert.alert('מחיקת תרגיל', `למחוק את "${exName}"?`, [
-      { text: 'ביטול', style: 'cancel' },
-      {
-        text: 'מחק', style: 'destructive',
-        onPress: async () => {
-          if (!program) return;
-          const updated = { ...program, exercises: program.exercises.filter(e => e.id !== exId) };
-          await saveProgram(updated);
-          setProgram(updated);
-        },
-      },
-    ]);
+    confirmDelete('מחיקת תרגיל', `למחוק את "${exName}"?`, async () => {
+      if (!program) return;
+      const updated = { ...program, exercises: program.exercises.filter(e => e.id !== exId) };
+      await saveProgram(updated);
+      setProgram(updated);
+    });
   };
 
   const removeSession = (sid: string) => {
-    Alert.alert('מחיקת אימון', 'למחוק את האימון הזה?', [
-      { text: 'ביטול', style: 'cancel' },
-      {
-        text: 'מחק', style: 'destructive',
-        onPress: async () => {
-          await deleteSession(sid);
-          getSessionsByProgram(id).then(setSessions);
-        },
-      },
-    ]);
+    confirmDelete('מחיקת אימון', 'למחוק את האימון הזה?', async () => {
+      await deleteSession(sid);
+      getSessionsByProgram(id).then(setSessions);
+    });
   };
+
+  const loggedCount = sessions.filter(s => s.isLogged !== false).length;
 
   return (
     <>
@@ -154,7 +145,7 @@ export default function ProgramScreen() {
             onPress={() => setTab('sessions')}
           >
             <Text style={[styles.tabText, tab === 'sessions' && styles.tabTextActive]}>
-              אימונים ({sessions.length})
+              אימונים ({loggedCount}/{sessions.length})
             </Text>
           </TouchableOpacity>
         </View>
@@ -215,8 +206,12 @@ export default function ProgramScreen() {
                 contentContainerStyle={styles.list}
                 renderItem={({ item }) => {
                   const isPlaceholder = item.isLogged === false;
-                  const displayDate = item.scheduledDate || item.date;
-                  const isPast = isPlaceholder && new Date(displayDate) < new Date();
+                  // אימון שנרשם מציג את התאריך בפועל, מתוכנן — את התאריך המתוכנן
+                  const displayDate = isPlaceholder ? (item.scheduledDate || item.date) : item.date;
+                  // "לא בוצע" רק מהיום שאחרי — אימון של היום עדיין מתוכנן
+                  const startOfToday = new Date();
+                  startOfToday.setHours(0, 0, 0, 0);
+                  const isPast = isPlaceholder && new Date(displayDate) < startOfToday;
                   return (
                     <TouchableOpacity
                       style={[

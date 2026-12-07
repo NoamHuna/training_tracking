@@ -1,13 +1,14 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  TextInput, Alert, KeyboardAvoidingView, Platform,
+  TextInput, KeyboardAvoidingView, Platform,
   InputAccessoryView, Keyboard, Modal, Pressable,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, Stack } from 'expo-router';
 import { getPrograms, saveSession, getSessions } from '../../src/storage';
 import { Program, WorkoutSession, ExerciseLog } from '../../src/types';
 import { colors, spacing, radius, font } from '../../src/theme';
+import { notify } from '../../src/dialogs';
 
 let idCounter = Date.now();
 const newId = () => String(++idCounter);
@@ -27,6 +28,12 @@ function parseDMY(dmy: string): string | null {
   return date.toISOString();
 }
 
+// מקלדת מספרים בלי "/" — הלוכסנים מתווספים אוטומטית
+function maskDMY(text: string): string {
+  const digits = text.replace(/\D/g, '').slice(0, 8);
+  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+}
+
 export default function LogWorkoutScreen() {
   const router = useRouter();
   const { programId, programName, sessionId } = useLocalSearchParams<{
@@ -38,7 +45,7 @@ export default function LogWorkoutScreen() {
   const [program, setProgram] = useState<Program | null>(null);
   const [existingSession, setExistingSession] = useState<WorkoutSession | null>(null);
   const [logs, setLogs] = useState<ExerciseLog[]>([]);
-  const [rawWeights, setRawWeights] = useState<Record<string, string>>({});
+  const [rawText, setRawText] = useState<Record<string, string>>({});
   const [sessionNotes, setSessionNotes] = useState('');
   const [actualDate, setActualDate] = useState(new Date().toISOString());
   const [showDateModal, setShowDateModal] = useState(false);
@@ -113,10 +120,14 @@ export default function LogWorkoutScreen() {
   };
 
   // ---- עדכון משקל / חזרות ----
-  const weightKey = (exIdx: number, setIdx: number) => `${exIdx}-${setIdx}`;
+  // הטקסט הגולמי נשמר בזמן ההקלדה כדי שאפשר יהיה לרוקן שדה או להקליד "7."
+  const repsKey = (exIdx: number, setIdx: number) => `${exIdx}-${setIdx}-reps`;
+  const weightKey = (exIdx: number, setIdx: number) => `${exIdx}-${setIdx}-weight`;
 
   const updateReps = (exIdx: number, setIdx: number, value: string) => {
-    const num = parseInt(value, 10);
+    const cleaned = value.replace(/\D/g, '');
+    setRawText(prev => ({ ...prev, [repsKey(exIdx, setIdx)]: cleaned }));
+    const num = parseInt(cleaned, 10);
     setLogs(prev => prev.map((log, i) => i !== exIdx ? log : {
       ...log,
       sets: log.sets.map((s, j) => j !== setIdx ? s : { ...s, reps: isNaN(num) ? 0 : num }),
@@ -125,7 +136,7 @@ export default function LogWorkoutScreen() {
 
   const updateWeight = (exIdx: number, setIdx: number, value: string) => {
     const cleaned = value.replace(',', '.');
-    setRawWeights(prev => ({ ...prev, [weightKey(exIdx, setIdx)]: cleaned }));
+    setRawText(prev => ({ ...prev, [weightKey(exIdx, setIdx)]: cleaned }));
     const num = parseFloat(cleaned);
     setLogs(prev => prev.map((log, i) => i !== exIdx ? log : {
       ...log,
@@ -133,17 +144,23 @@ export default function LogWorkoutScreen() {
     }));
   };
 
-  const commitWeight = (exIdx: number, setIdx: number) => {
-    setRawWeights(prev => {
+  const commitText = (key: string) => {
+    setRawText(prev => {
       const next = { ...prev };
-      delete next[weightKey(exIdx, setIdx)];
+      delete next[key];
       return next;
     });
   };
 
+  const getRepsText = (exIdx: number, setIdx: number) => {
+    const key = repsKey(exIdx, setIdx);
+    if (key in rawText) return rawText[key];
+    return String(logs[exIdx]?.sets[setIdx]?.reps ?? 0);
+  };
+
   const getWeightText = (exIdx: number, setIdx: number) => {
     const key = weightKey(exIdx, setIdx);
-    if (key in rawWeights) return rawWeights[key];
+    if (key in rawText) return rawText[key];
     const w = logs[exIdx]?.sets[setIdx]?.weight;
     return w === 0 ? '' : String(w);
   };
@@ -177,7 +194,7 @@ export default function LogWorkoutScreen() {
   const confirmDateChange = () => {
     const iso = parseDMY(dateInput);
     if (!iso) {
-      Alert.alert('תאריך לא תקין', 'הזן תאריך בפורמט DD/MM/YYYY');
+      notify('תאריך לא תקין', 'הזן תאריך בפורמט DD/MM/YYYY');
       return;
     }
     setActualDate(iso);
@@ -197,7 +214,13 @@ export default function LogWorkoutScreen() {
       notes: sessionNotes.trim() || undefined,
     };
     await saveSession(session);
-    Alert.alert('נשמר!', 'האימון נשמר בהצלחה', [{ text: 'אוקיי', onPress: () => router.back() }]);
+    const goBack = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace(`/program/${program.id}?name=${encodeURIComponent(program.name)}`);
+    };
+    // בדפדפן חוזרים ישר לרשימה — בלי חלון קופץ שחוסם את המסך
+    if (Platform.OS === 'web') goBack();
+    else notify('נשמר!', 'האימון נשמר בהצלחה', goBack);
   };
 
   if (!program) return null;
@@ -242,9 +265,11 @@ export default function LogWorkoutScreen() {
                   style={[styles.setCell, styles.setInput]}
                   keyboardType="number-pad"
                   inputAccessoryViewID="numDone"
-                  value={String(set.reps)}
+                  value={getRepsText(exIdx, setIdx)}
                   onChangeText={v => updateReps(exIdx, setIdx, v)}
-                  onFocus={() => setFocusedKey(`${exIdx}-${setIdx}-reps`)}
+                  onFocus={() => setFocusedKey(repsKey(exIdx, setIdx))}
+                  onBlur={() => commitText(repsKey(exIdx, setIdx))}
+                  selectTextOnFocus
                   textAlign="center"
                 />
                 <TextInput
@@ -257,7 +282,8 @@ export default function LogWorkoutScreen() {
                   placeholderTextColor={colors.placeholder}
                   onChangeText={v => updateWeight(exIdx, setIdx, v)}
                   onFocus={() => setFocusedKey(`${exIdx}-${setIdx}-weight`)}
-                  onBlur={() => commitWeight(exIdx, setIdx)}
+                  onBlur={() => commitText(weightKey(exIdx, setIdx))}
+                  selectTextOnFocus
                   textAlign="center"
                 />
                 <TouchableOpacity onPress={() => removeSet(exIdx, setIdx)} style={styles.removeSetBtn}>
@@ -313,7 +339,7 @@ export default function LogWorkoutScreen() {
               placeholder="DD/MM/YYYY"
               placeholderTextColor={colors.placeholder}
               value={dateInput}
-              onChangeText={setDateInput}
+              onChangeText={v => setDateInput(maskDMY(v))}
               keyboardType="number-pad"
               textAlign="center"
               autoFocus
@@ -357,7 +383,8 @@ const styles = StyleSheet.create({
   },
   exName: { fontSize: font.md, fontWeight: 'bold', color: colors.text, textAlign: 'right' },
   setRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  setCell: { flex: 1, textAlign: 'center' },
+  // minWidth: 0 — בדפדפן שדה קלט לא מתכווץ בלי זה והשורה גולשת
+  setCell: { flex: 1, minWidth: 0, textAlign: 'center' },
   setHeader: { fontSize: font.sm, color: colors.textSecondary, fontWeight: '600' },
   setNum: { fontSize: font.md, color: colors.primary, fontWeight: 'bold' },
   setInput: {

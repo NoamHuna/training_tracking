@@ -1,11 +1,12 @@
 import { useState, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, TextInput, Modal, Pressable,
+  TextInput, Modal, Pressable,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Stack } from 'expo-router';
 import { getTrainees, saveTrainee, deleteTrainee } from '../src/storage';
+import { confirmDelete } from '../src/dialogs';
 import { Trainee } from '../src/types';
 import { colors, spacing, radius, font } from '../src/theme';
 
@@ -38,17 +39,10 @@ export default function HomeScreen() {
   };
 
   const handleDelete = (id: string, traineName: string) => {
-    Alert.alert('מחיקת מתאמן', `למחוק את ${traineName}?`, [
-      { text: 'ביטול', style: 'cancel' },
-      {
-        text: 'מחק',
-        style: 'destructive',
-        onPress: async () => {
-          await deleteTrainee(id);
-          getTrainees().then(setTrainees);
-        },
-      },
-    ]);
+    confirmDelete('מחיקת מתאמן', `למחוק את ${traineName}?`, async () => {
+      await deleteTrainee(id);
+      getTrainees().then(setTrainees);
+    });
   };
 
   return (

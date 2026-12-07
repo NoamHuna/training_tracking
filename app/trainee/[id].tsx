@@ -1,10 +1,11 @@
 import { useState, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, TextInput, Modal, Pressable,
+  TextInput, Modal, Pressable,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, useFocusEffect, Stack } from 'expo-router';
 import { getProgramsByTrainee, saveProgram, deleteProgram } from '../../src/storage';
+import { confirmDelete } from '../../src/dialogs';
 import { Program } from '../../src/types';
 import { colors, spacing, radius, font } from '../../src/theme';
 
@@ -87,16 +88,10 @@ export default function TraineeScreen() {
   };
 
   const handleDelete = (pid: string, pname: string) => {
-    Alert.alert('מחיקת תוכנית', `למחוק את "${pname}"?`, [
-      { text: 'ביטול', style: 'cancel' },
-      {
-        text: 'מחק', style: 'destructive',
-        onPress: async () => {
-          await deleteProgram(pid);
-          getProgramsByTrainee(id).then(setPrograms);
-        },
-      },
-    ]);
+    confirmDelete('מחיקת תוכנית', `למחוק את "${pname}"?`, async () => {
+      await deleteProgram(pid);
+      getProgramsByTrainee(id).then(setPrograms);
+    });
   };
 
   return (
