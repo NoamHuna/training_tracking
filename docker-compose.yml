@@ -1,0 +1,62 @@
+# The whole development environment in one command:
+#
+#   docker compose up
+#
+# then open http://localhost:3100
+# Stop with Ctrl+C (or "docker compose down"). Data stays in the database between runs.
+# Ports 3100 and 5433 (not the usual 3000 and 5432) so this can run next to
+# the Expert System project at the same time.
+
+services:
+  db:
+    image: postgres:16
+    container_name: training-db
+    environment:
+      POSTGRES_PASSWORD: devpass
+      POSTGRES_DB: training
+    ports:
+      # Reachable only from this computer (for commands like "npx prisma migrate dev"),
+      # not from other devices on the same Wi-Fi.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d training"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dev
+    container_name: training-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:devpass@db:5432/training
+      # Notice file changes made on Windows and Mac.
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Sending the sign-in code by email, from the ".env" file next to this one
+      # (never committed). Empty: the code is printed in this window.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    ports:
+      - "3100:3000"
+    volumes:
+      # Your code, live: edits on your computer show up in the app immediately.
+      - .:/app
+      # Keep the container's own packages and build cache (not your computer's).
+      - app-node-modules:/app/node_modules
+      - app-next-cache:/app/.next
+
+volumes:
+  db-data:
+  app-node-modules:
+  app-next-cache:

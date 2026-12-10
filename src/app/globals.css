@@ -1,0 +1,10 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-rubik), Arial, sans-serif;
+}
+
+body {
+  background: #f9fafb; /* very light gray, as in the first version */
+  color: #111827;
+}
