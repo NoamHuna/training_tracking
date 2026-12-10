@@ -1,5 +1,7 @@
 # Hosting on Oracle Cloud
 
+> **ישן:** ההוראות כאן הן לגרסה הראשונה (Expo, קבצים סטטיים, תגית `expo-last`). הן יוחלפו בשלב 3 בהעלאה עם Docker.
+
 The app builds to static files (`dist/`) served by Nginx on an Oracle Cloud VM.
 
 > Data is still saved in each phone's browser, not on the server.

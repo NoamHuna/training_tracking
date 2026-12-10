@@ -2,76 +2,90 @@
 
 אפליקציית ווב למאמנים אישיים: מתאמנים, תוכניות אימון חודשיות, רישום אימונים ומעקב.
 
-האתר: http://tracktaining.duckdns.org/
-
 ## מדריך סביבת העבודה
 
+### התמונה הכללית
+האפליקציה בנויה ב-**Next.js** (מסכים ושרת באותו פרויקט), והנתונים נשמרים במסד **PostgreSQL**.
+במחשב הכול רץ בתוך **Docker**: תוכנה שמריצה "קופסאות" שבכל אחת כבר מותקן כל מה שצריך. כך לא צריך להתקין PostgreSQL או חבילות, ולא להסתבך עם גרסאות.
+
 ### מה מתקינים פעם אחת
-- **Node.js 22** (מ-nodejs.org).
+- **Docker Desktop** (מ-docker.com).
 - **Git**.
+- **Node.js 22**: רק להרצת הבדיקות לפני push (`npm run lint` ודומיו).
 
 ### בפעם הראשונה
-מורידים את הקוד ומתקינים את החבילות:
-
 ```bash
 git clone https://github.com/NoamHuna/training_tracking.git
 cd training_tracking
+cp .env.example .env
 npm install
+docker compose up
 ```
 
-> אם הפרויקט נמצא בתיקייה שמסונכרנת ל-iCloud (כמו Documents), קראו את "כשמשהו לא עובד" למטה.
+כשמופיע `open http://localhost:3100`, האפליקציה מוכנה.
 
-### עבודה יומיומית
-מריצים את האפליקציה במחשב:
+### כניסה למערכת והמנהל הראשון (פעם אחת)
+אין סיסמאות: מקלידים מייל ומקבלים קוד. את המנהל הראשון מוסיפים בפקודה, בחלון טרמינל נוסף:
 
 ```bash
-node node_modules/expo/bin/cli start --web
+docker compose exec app npm run make-admin -- you@example.com "Your Name"
 ```
 
-ופותחים http://localhost:8081. כל שינוי בקוד מופיע מיד.
+נכנסים עם המייל הזה. **בפיתוח הקוד לא נשלח במייל**: הוא מופיע בחלון של Docker בשורה `sign-in code 123456`.
+אחר כך המנהל מוסיף מאמנים במסך "משתמשים" (מהתפריט ☰).
+
+### עבודה יומיומית
+```bash
+git pull
+docker compose up
+```
+
+פותחים http://localhost:3100. כל שינוי בקוד מופיע מיד. עוצרים עם Ctrl+C. הנתונים נשמרים בין הפעלות.
+
+### שינוי במבנה מסד הנתונים
+המבנה מוגדר ב-`prisma/schema.prisma`. אחרי שינוי בו יוצרים **migration**: קובץ שמתאר את השינוי, כדי שכל מסד (אצלך, בשרת) יתעדכן באותה צורה:
+
+```bash
+docker compose exec app npx prisma migrate dev --name short-description
+```
 
 ### איך מכניסים שינוי
-1. כל שינוי נעשה ב-branch משלו, לא ישר ב-`main`.
-2. לפני ששולחים, מריצים את שלוש הבדיקות:
+1. כל שינוי ב-branch משלו, לא ישר ב-`main`.
+2. לפני ששולחים, מריצים את הבדיקות:
 
 ```bash
 npm run lint
 npm run typecheck
-npm run build:web
+npm run build
 ```
 
 3. שולחים את ה-branch ל-GitHub ופותחים **Pull Request**.
-4. ב-GitHub רצות אותן בדיקות לבד (לשונית **Checks** ב-PR). כשהן ירוקות, ממזגים.
+4. ב-GitHub רצות אותן בדיקות לבד, וגם בדיקה שה-migrations עובדים על מסד ריק (לשונית **Checks**). כשהן ירוקות, ממזגים.
 
-### בדיקה אוטומטית ב-GitHub
-בכל Pull Request ובכל עדכון של `main`, GitHub מתקין את החבילות, בודק סגנון קוד וטיפוסים, ובונה את גרסת הווב (`.github/workflows/ci.yml`). אם משהו נכשל, ה-PR מסומן באדום ואפשר לראות שם מה נכשל.
-
-### העלאה לשרת
-האתר רץ על שרת ב-Oracle Cloud עם Nginx. העלאת גרסה חדשה:
-
-```bash
-DEPLOY_HOST=ubuntu@<server-ip> npm run deploy
-```
-
-המדריך המלא (יצירת השרת, הכנה, https): [deploy/README.md](deploy/README.md).
+### השרת
+האתר: http://tracktaining.duckdns.org/ . כרגע מוצגת בו הגרסה הראשונה. ההעלאה של הגרסה החדשה (עם Docker) תיבנה בשלב 3.
 
 ### כשמשהו לא עובד
-- **הכול איטי מאוד או נתקע ("Starting project" ולא ממשיך):** הפרויקט בתיקייה שמסונכרנת ל-iCloud, ו-iCloud העביר קבצי חבילות לענן. הפתרון: תיקיית החבילות בשם ש-iCloud מדלג עליו, עם קישור אליה:
+- **`docker compose up` נכשל עם "port is already allocated":** משהו אחר משתמש בפורט 3100 או 5433. עוצרים אותו, או מריצים `docker compose down` ומנסים שוב.
+- **התחלה מאפס (מוחק את כל הנתונים המקומיים):**
 
 ```bash
-rm -rf node_modules.nosync && mv node_modules node_modules.nosync && ln -s node_modules.nosync node_modules
+docker compose down --volumes
+docker compose up --build
 ```
 
-  צריך להריץ את זה שוב **אחרי כל התקנה של חבילות**, כי ההתקנה מחליפה את הקישור. הפתרון הקבוע: להעביר את הפרויקט לתיקייה שלא מסונכרנת, למשל `~/Projects`.
+- **הכול איטי מאוד או נתקע:** הפרויקט בתיקייה שמסונכרנת ל-iCloud (כמו Documents). הפתרון: להעביר אותו לתיקייה שלא מסונכרנת, למשל `~/TrainingTracking`, כמו `~/Expert-System`.
 
 ## מבנה התיקיות
 
 | תיקייה / קובץ | מה יש בו |
 |---|---|
-| `app/` | המסכים |
-| `src/storage.ts` | שמירה וקריאה של הנתונים |
-| `src/types.ts` | מבנה הנתונים |
-| `src/theme.ts` | צבעים, ריווחים וגופנים |
-| `deploy/` | העלאה לשרת |
+| `src/app/(app)/` | המסכים אחרי הכניסה |
+| `src/app/(auth)/` | מסך הכניסה |
+| `src/lib/` | כניסה, מייל, מסד נתונים |
+| `src/components/` | רכיבי ממשק משותפים |
+| `prisma/` | מבנה מסד הנתונים וה-migrations |
+| `docker/`, `docker-compose.yml` | סביבת הפיתוח |
+| `scripts/` | פקודות עזר (המנהל הראשון) |
 | `.github/workflows/` | הבדיקה האוטומטית ב-GitHub |
 | `CLAUDE.md` | הוראות העבודה לפרויקט |

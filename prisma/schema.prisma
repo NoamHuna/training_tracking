@@ -1,0 +1,56 @@
+// Database structure (PostgreSQL).
+// Tables are added one stage at a time, each after we agree on exactly what it
+// should hold.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// A coach who can sign in. The first admin is added with "npm run make-admin";
+// admins add the other coaches on the users screen.
+model User {
+  id         String      @id @default(cuid())
+  email      String      @unique // always lower case
+  name       String
+  isAdmin    Boolean     @default(false)
+  createdAt  DateTime    @default(now())
+  sessions   Session[]
+  loginCodes LoginCode[]
+}
+
+// A signed-in device. The browser keeps a random token in a cookie; only its
+// hash is stored here.
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  // Moves forward each time the device is used (30 days from the last use).
+  expiresAt  DateTime
+}
+
+// The 6-digit sign-in code sent by email (only its hash), one per user.
+model LoginCode {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+}
+
+// Someone whose email is not on the list asked to join. An admin approves or rejects.
+model AccessRequest {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String
+  createdAt DateTime @default(now())
+}

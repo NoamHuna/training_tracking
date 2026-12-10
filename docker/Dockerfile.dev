@@ -1,0 +1,14 @@
+# Development image: runs "next dev" with live reload.
+# The source code is not copied in; docker-compose mounts the project folder.
+# (The full node image already includes OpenSSL, which Prisma needs.)
+FROM node:22-bookworm
+
+WORKDIR /app
+
+# Install packages inside the image (Linux versions, separate from your computer).
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+RUN npm ci && sha1sum package-lock.json | cut -d" " -f1 > node_modules/.lock-hash
+
+EXPOSE 3000
+CMD ["sh", "docker/dev-start.sh"]

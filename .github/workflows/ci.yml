@@ -1,5 +1,6 @@
 # Automatic check on every pull request and on every push to main:
-# installs, checks code style and types, and builds the web app.
+# installs, checks code style and types, builds the app, and makes sure the
+# database migrations work on a fresh PostgreSQL.
 name: CI
 
 on:
@@ -10,6 +11,25 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: devpass
+          POSTGRES_DB: training
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d training"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      DATABASE_URL: postgresql://postgres:devpass@localhost:5432/training
+      NEXT_TELEMETRY_DISABLED: "1"
+
     steps:
       - uses: actions/checkout@v5
 
@@ -27,5 +47,8 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      - name: Build web app
-        run: npm run build:web
+      - name: Database migrations
+        run: npx prisma migrate deploy
+
+      - name: Build
+        run: npm run build
