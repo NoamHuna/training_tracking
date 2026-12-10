@@ -3,8 +3,7 @@ import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
   TextInput, Modal, Pressable,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
-import { Stack } from 'expo-router';
+import { useRouter, useFocusEffect, Stack } from 'expo-router';
 import { getTrainees, saveTrainee, deleteTrainee } from '../src/storage';
 import { confirmDelete } from '../src/dialogs';
 import { Trainee } from '../src/types';

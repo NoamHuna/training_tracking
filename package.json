@@ -7,12 +7,15 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
     "build:web": "node node_modules/expo/bin/cli export -p web",
     "deploy": "bash deploy/deploy.sh"
   },
   "dependencies": {
     "@expo/metro-runtime": "~6.1.2",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "eslint-config-expo": "~10.0.0",
     "expo": "~54.0.33",
     "expo-router": "~6.0.23",
     "expo-status-bar": "~3.0.9",
@@ -25,6 +28,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.1.0",
+    "eslint": "^9.39.5",
     "typescript": "~5.9.2"
   },
   "private": true
