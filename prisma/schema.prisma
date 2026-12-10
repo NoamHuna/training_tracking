@@ -21,6 +21,7 @@ model User {
   createdAt  DateTime    @default(now())
   sessions   Session[]
   loginCodes LoginCode[]
+  trainees   Trainee[]
 }
 
 // A signed-in device. The browser keeps a random token in a cookie; only its
@@ -53,4 +54,82 @@ model AccessRequest {
   email     String   @unique
   name      String
   createdAt DateTime @default(now())
+}
+
+// A trainee of one coach. Every screen shows a coach only their own trainees.
+// Deleting a trainee deletes their programs and workouts too.
+model Trainee {
+  id        String    @id @default(cuid())
+  name      String
+  coachId   String
+  coach     User      @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  programs  Program[]
+
+  @@index([coachId])
+}
+
+// A monthly training program of one trainee.
+model Program {
+  id         String           @id @default(cuid())
+  traineeId  String
+  trainee    Trainee          @relation(fields: [traineeId], references: [id], onDelete: Cascade)
+  name       String
+  month      String // "YYYY-MM"
+  // Fixed training days: 0 = Sunday ... 5 = Friday. Empty when not chosen.
+  weeklyDays Int[]
+  createdAt  DateTime         @default(now())
+  exercises  Exercise[]
+  sessions   WorkoutSession[]
+
+  @@index([traineeId])
+}
+
+// An exercise in a program, with the planned sets and reps.
+model Exercise {
+  id         String   @id @default(cuid())
+  programId  String
+  program    Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  name       String
+  targetSets Int
+  targetReps Int
+  notes      String?
+  position   Int // order in the program
+  createdAt  DateTime @default(now())
+  setLogs    SetLog[]
+
+  @@index([programId])
+}
+
+// A workout of a program: planned (isLogged false) or logged.
+model WorkoutSession {
+  id            String   @id @default(cuid())
+  programId     String
+  program       Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  scheduledDate DateTime @db.Date // the planned day (the logged day for a workout that was not planned)
+  date          DateTime @db.Date // the day it was actually done
+  isLogged      Boolean  @default(false)
+  notes         String?
+  createdAt     DateTime @default(now())
+  sets          SetLog[]
+
+  @@index([programId])
+}
+
+// One set done in a logged workout. The exercise name is copied, so the
+// workout keeps it even if the exercise is later removed from the program.
+model SetLog {
+  id            String         @id @default(cuid())
+  sessionId     String
+  session       WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exerciseId    String?
+  exercise      Exercise?      @relation(fields: [exerciseId], references: [id], onDelete: SetNull)
+  exerciseName  String
+  exerciseIndex Int // order of the exercise in the workout
+  setNumber     Int
+  reps          Int
+  weight        Float // kg, may be a decimal such as 12.5
+
+  @@index([sessionId])
+  @@index([exerciseId])
 }
