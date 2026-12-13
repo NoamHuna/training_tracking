@@ -1,0 +1,138 @@
+"use client";
+
+import { useActionState, useMemo, useState } from "react";
+import { input, label, primaryButton, secondaryButton } from "@/components/forms";
+import { EXERCISE_BANK } from "@/lib/exerciseBank";
+import { addExercise, type FormState } from "../../actions";
+
+/** "הוסף תרגיל": a name from the exercise bank or a free name, sets, reps and notes. */
+export function AddExerciseForm({ programId }: { programId: string }) {
+  const [open, setOpen] = useState(false);
+  const [bankOpen, setBankOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
+    const result = await addExercise(programId, prev, formData);
+    if (!result.error) {
+      setOpen(false);
+      setName("");
+    }
+    return result;
+  }, {});
+
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className={primaryButton}>
+        הוסף תרגיל
+      </button>
+    );
+  }
+  const values = state.values;
+  return (
+    <form action={action} className="space-y-4 rounded-xl border border-gray-200 bg-white p-5">
+      <h2 className="font-semibold text-gray-900">הוסף תרגיל</h2>
+      <div>
+        <span className={label}>שם התרגיל</span>
+        <div className="flex gap-2">
+          <input
+            name="name"
+            required
+            maxLength={100}
+            placeholder="בחר מהבנק או הקלד שם"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className={input}
+          />
+          <button type="button" onClick={() => setBankOpen(true)} className={`${secondaryButton} shrink-0 px-3`}>
+            בנק תרגילים
+          </button>
+        </div>
+      </div>
+      <div className="flex gap-3">
+        <label className="block flex-1">
+          <span className={label}>סטים</span>
+          <input name="sets" type="number" inputMode="numeric" min={1} max={50} defaultValue={values?.sets ?? 3} className={`${input} text-center`} />
+        </label>
+        <label className="block flex-1">
+          <span className={label}>חזרות</span>
+          <input name="reps" type="number" inputMode="numeric" min={1} max={1000} defaultValue={values?.reps ?? 10} className={`${input} text-center`} />
+        </label>
+      </div>
+      <label className="block">
+        <span className={label}>הערות (לא חובה)</span>
+        <input name="notes" maxLength={1000} defaultValue={values?.notes} className={input} />
+      </label>
+      {state.error && <p className="text-sm text-red-600">{state.error}</p>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={pending} className={primaryButton}>
+          הוסף
+        </button>
+        <button type="button" onClick={() => setOpen(false)} className={secondaryButton}>
+          ביטול
+        </button>
+      </div>
+      {bankOpen && (
+        <ExerciseBank
+          onPick={(picked) => {
+            setName(picked);
+            setBankOpen(false);
+          }}
+          onClose={() => setBankOpen(false)}
+        />
+      )}
+    </form>
+  );
+}
+
+/** The exercise bank over the page: grouped by muscle, with a search. */
+function ExerciseBank({ onPick, onClose }: { onPick: (name: string) => void; onClose: () => void }) {
+  const [search, setSearch] = useState("");
+  const groups = useMemo(() => {
+    const q = search.trim();
+    return EXERCISE_BANK.map(({ group, exercises }) => ({
+      group,
+      exercises: q ? exercises.filter((e) => e.includes(q)) : exercises,
+    })).filter((g) => g.exercises.length > 0);
+  }, [search]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 md:items-center" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-label="בנק תרגילים"
+        className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-2xl bg-white p-5 md:rounded-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center">
+          <h2 className="flex-1 font-semibold text-gray-900">בנק תרגילים</h2>
+          <button type="button" onClick={onClose} aria-label="סגירה" className="px-2 text-xl text-gray-500">
+            ✕
+          </button>
+        </div>
+        <input
+          type="search"
+          placeholder="חפש תרגיל..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className={`${input} mb-3`}
+        />
+        <div className="-mx-5 overflow-y-auto px-5">
+          {groups.length === 0 && <p className="py-6 text-center text-sm text-gray-400">לא נמצאו תרגילים</p>}
+          {groups.map((g) => (
+            <div key={g.group} className="mb-3">
+              <h3 className="sticky top-0 bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-800">{g.group}</h3>
+              <ul className="divide-y divide-gray-100">
+                {g.exercises.map((e) => (
+                  <li key={e}>
+                    <button type="button" onClick={() => onPick(e)} className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50">
+                      {e}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,10 +1,33 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
-export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
+export function PageHeader({
+  title,
+  subtitle,
+  back,
+  action,
+}: {
+  title: string;
+  subtitle?: string;
+  /** A link back to the previous screen, shown above the title. */
+  back?: { href: string; label: string };
+  /** A button shown at the end of the title row. */
+  action?: ReactNode;
+}) {
   return (
     <div className="mb-6">
-      <h1 className="text-2xl font-bold text-gray-900">{title}</h1>
-      {subtitle && <p className="mt-1 text-sm text-gray-500">{subtitle}</p>}
+      {back && (
+        <Link href={back.href} className="mb-2 inline-block text-sm text-blue-700">
+          → {back.label}
+        </Link>
+      )}
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="break-words text-2xl font-bold text-gray-900">{title}</h1>
+          {subtitle && <p className="mt-1 text-sm text-gray-500">{subtitle}</p>}
+        </div>
+        {action}
+      </div>
     </div>
   );
 }

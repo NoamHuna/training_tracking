@@ -3,7 +3,7 @@ import { requireAdmin } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { approveRequest, deleteUser, rejectRequest } from "./actions";
 import { AddUserForm } from "./AddUserForm";
-import { ConfirmRemove } from "./ConfirmRemove";
+import { ConfirmRemove } from "@/components/ConfirmRemove";
 
 const primary = "rounded-md bg-blue-600 px-3 py-1 text-sm font-medium text-white";
 const secondary = "rounded-md border border-blue-300 bg-white px-3 py-1 text-sm text-blue-800 hover:bg-blue-50";
