@@ -4,15 +4,15 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
+import { SESSION_COOKIE, sessionCookieOptions } from "@/lib/sessionCookie";
 
 // Who is signed in. The browser keeps a random token in a cookie; the
-// database keeps only its hash, with the session's expiry. A session lasts
-// 30 days from the last time the device was used.
+// database keeps only its hash. A session has no expiry: the coach signs in
+// once on a device and stays signed in until tapping "יציאה" (or until an admin
+// removes the coach, which deletes their sessions too).
 
-export const SESSION_COOKIE = "session";
-const SESSION_DAYS = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
-// The expiry is moved forward at most once an hour, not on every request.
+export { SESSION_COOKIE };
+// "Last used" is updated at most once an hour, not on every request.
 const TOUCH_AFTER_MS = 60 * 60 * 1000;
 
 export type CurrentUser = { id: string; name: string; email: string; isAdmin: boolean; sessionId: string };
@@ -25,20 +25,10 @@ function hashToken(token: string): string {
 export async function startSession(userId: string): Promise<void> {
   const token = randomBytes(32).toString("base64url");
   await prisma.session.create({
-    data: { userId, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + SESSION_DAYS * DAY_MS) },
+    data: { userId, tokenHash: hashToken(token) },
   });
-  // On the server the cookie travels only over https. A trial of the
-  // production version on this computer (http://localhost) is the exception.
   const host = (await headers()).get("host") ?? "";
-  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
-  (await cookies()).set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production" && !local,
-    path: "/",
-    // The cookie itself is kept long; the session's expiry in the database decides.
-    maxAge: 400 * 24 * 60 * 60,
-  });
+  (await cookies()).set(SESSION_COOKIE, token, sessionCookieOptions(host));
 }
 
 /** Signs this browser out (called from a server action). */
@@ -59,14 +49,10 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   });
   if (!session) return null;
   const now = Date.now();
-  if (session.expiresAt.getTime() <= now) {
-    await prisma.session.deleteMany({ where: { id: session.id } });
-    return null;
-  }
   if (now - session.lastUsedAt.getTime() >= TOUCH_AFTER_MS) {
     await prisma.session.updateMany({
       where: { id: session.id },
-      data: { lastUsedAt: new Date(now), expiresAt: new Date(now + SESSION_DAYS * DAY_MS) },
+      data: { lastUsedAt: new Date(now) },
     });
   }
   const { id, name, email, isAdmin } = session.user;
