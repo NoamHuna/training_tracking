@@ -8,9 +8,14 @@ import { addProgram, type FormState } from "../../actions";
 /** "תוכנית חדשה": opens a form with the program's name, month and year, and fixed training days. */
 export function AddProgramForm({ traineeId, month, year }: { traineeId: string; month: number; year: number }) {
   const [open, setOpen] = useState(false);
+  // The chosen training days: a tap on a day selects it (blue) or clears it.
+  const [days, setDays] = useState<number[]>([]);
   const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
     const result = await addProgram(traineeId, prev, formData);
-    if (!result.error) setOpen(false);
+    if (!result.error) {
+      setOpen(false);
+      setDays([]);
+    }
     return result;
   }, {});
 
@@ -46,17 +51,28 @@ export function AddProgramForm({ traineeId, month, year }: { traineeId: string; 
         </label>
       </div>
       <fieldset>
-        <legend className={label}>ימי אימון קבועים (לא חובה)</legend>
+        <legend className={label}>ימי אימון קבועים</legend>
         <div className="flex flex-wrap gap-2">
-          {DAYS.map((day, i) => (
-            <label key={day} className="cursor-pointer">
-              <input type="checkbox" name="days" value={i} className="peer sr-only" />
-              <span className="inline-block rounded-full border border-gray-300 px-3 py-1 text-sm text-gray-800 peer-checked:border-blue-600 peer-checked:bg-blue-600 peer-checked:text-white peer-focus-visible:ring-2 peer-focus-visible:ring-blue-300">
+          {DAYS.map((day, i) => {
+            const selected = days.includes(i);
+            return (
+              <button
+                key={day}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setDays((prev) => (selected ? prev.filter((d) => d !== i) : [...prev, i]))}
+                className={`rounded-full border px-4 py-1.5 text-sm ${
+                  selected ? "border-blue-600 bg-blue-600 font-medium text-white" : "border-gray-300 bg-white text-gray-800"
+                }`}
+              >
                 {day}
-              </span>
-            </label>
-          ))}
+              </button>
+            );
+          })}
         </div>
+        {days.map((d) => (
+          <input key={d} type="hidden" name="days" value={d} />
+        ))}
       </fieldset>
       {state.error && <p className="text-sm text-red-600">{state.error}</p>}
       <div className="flex gap-2">
