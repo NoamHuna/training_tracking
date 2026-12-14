@@ -22,6 +22,7 @@ model User {
   sessions   Session[]
   loginCodes LoginCode[]
   trainees   Trainee[]
+  exercises  CustomExercise[]
 }
 
 // A signed-in device. The browser keeps a random token in a cookie; only its
@@ -79,26 +80,46 @@ model Program {
   // Fixed training days: 0 = Sunday ... 5 = Friday. Empty when not chosen.
   weeklyDays Int[]
   createdAt  DateTime         @default(now())
+  parts      ProgramPart[]
   exercises  Exercise[]
   sessions   WorkoutSession[]
 
   @@index([traineeId])
 }
 
-// An exercise in a program, with the planned sets and reps.
+// A part of a program's workout (every program has at least one). The parts
+// are shown with titles only when there is more than one.
+model ProgramPart {
+  id        String     @id @default(cuid())
+  programId String
+  program   Program    @relation(fields: [programId], references: [id], onDelete: Cascade)
+  // A name the coach typed; empty means "חלק ראשון", "חלק שני" and so on by order.
+  name      String?
+  position  Int // order in the program
+  createdAt DateTime   @default(now())
+  exercises Exercise[]
+
+  @@index([programId])
+}
+
+// An exercise in a program, with the planned sets and reps (a number or a range).
 model Exercise {
-  id         String   @id @default(cuid())
-  programId  String
-  program    Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
-  name       String
-  targetSets Int
-  targetReps Int
-  notes      String?
-  position   Int // order in the program
+  id            String      @id @default(cuid())
+  programId     String
+  program       Program     @relation(fields: [programId], references: [id], onDelete: Cascade)
+  partId        String
+  part          ProgramPart @relation(fields: [partId], references: [id], onDelete: Cascade)
+  name          String
+  targetSets    Int
+  targetReps    Int // the reps, or the lowest number of a range
+  targetRepsMax Int? // the highest number of a range; empty for a single number
+  notes         String?
+  position      Int // order in the program
   createdAt  DateTime @default(now())
   setLogs    SetLog[]
 
   @@index([programId])
+  @@index([partId])
 }
 
 // A workout of a program: planned (isLogged false) or logged.
@@ -112,6 +133,7 @@ model WorkoutSession {
   notes         String?
   createdAt     DateTime @default(now())
   sets          SetLog[]
+  exerciseNotes ExerciseNote[]
 
   @@index([programId])
 }
@@ -126,10 +148,37 @@ model SetLog {
   exercise      Exercise?      @relation(fields: [exerciseId], references: [id], onDelete: SetNull)
   exerciseName  String
   exerciseIndex Int // order of the exercise in the workout
+  // The part's name, copied like the exercise name. Empty when the program
+  // had a single part.
+  partName      String?
   setNumber     Int
   reps          Int
   weight        Float // kg, may be a decimal such as 12.5
 
   @@index([sessionId])
   @@index([exerciseId])
+}
+
+// The coach's note on one exercise of a logged workout.
+model ExerciseNote {
+  id            String         @id @default(cuid())
+  sessionId     String
+  session       WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exerciseIndex Int // the same order as in SetLog
+  text          String
+
+  @@unique([sessionId, exerciseIndex])
+}
+
+// An exercise a coach typed that is not in the exercise bank. It is added to
+// that coach's bank (only they see it), in the muscle group they chose.
+model CustomExercise {
+  id        String   @id @default(cuid())
+  coachId   String
+  coach     User     @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  group     String
+  name      String
+  createdAt DateTime @default(now())
+
+  @@unique([coachId, name])
 }

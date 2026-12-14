@@ -5,6 +5,8 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { daysInMonthOn, fromYMD, isYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { EXERCISE_BANK, EXERCISE_GROUPS } from "@/lib/exerciseBank";
+import { partTitle } from "@/lib/parts";
 import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES } from "@/lib/training";
 
 export type FormState = { error?: string; values?: Record<string, string> };
@@ -51,6 +53,8 @@ export async function addProgram(traineeId: string, _prev: FormState, formData: 
       name,
       month: `${year}-${String(month).padStart(2, "0")}`,
       weeklyDays,
+      // Every program starts with one part.
+      parts: { create: { position: 0 } },
     },
   });
   revalidatePath(`/trainees/${trainee.id}`);
@@ -67,26 +71,50 @@ export async function deleteProgram(programId: string): Promise<void> {
 
 // ---- Exercises ----
 
-export async function addExercise(programId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+export async function addExercise(
+  programId: string,
+  partId: string,
+  _prev: FormState,
+  formData: FormData,
+): Promise<FormState> {
   const user = await requireUser();
   const program = await getOwnedProgram(programId, user.id);
+  const part = program.parts.find((p) => p.id === partId);
+  if (!part) return { error: "החלק לא נמצא." };
   const name = text(formData, "name");
   const notes = text(formData, "notes");
+  const group = text(formData, "group");
   const sets = parseInt(text(formData, "sets"), 10);
   const reps = parseInt(text(formData, "reps"), 10);
-  const values = { name, notes, sets: text(formData, "sets"), reps: text(formData, "reps") };
+  const repsMax = parseInt(text(formData, "repsMax"), 10);
+  const values = { name, notes, sets: text(formData, "sets"), reps: text(formData, "reps"), repsMax: text(formData, "repsMax") };
   if (!name || name.length > MAX_NAME) return { error: "יש למלא שם תרגיל.", values };
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי.", values };
   // As in the first version: an empty or invalid number becomes 3 sets / 10 reps.
   const targetSets = sets >= 1 && sets <= 50 ? sets : 3;
   const targetReps = reps >= 1 && reps <= 1000 ? reps : 10;
+  // "עד" is a range only when it is above "מ-" (the log offers every number between).
+  if (text(formData, "repsMax") && !(repsMax > targetReps && repsMax <= 1000)) {
+    return { error: "בטווח חזרות, \"עד\" צריך להיות גדול מ-\"מ-\".", values };
+  }
+  const targetRepsMax = repsMax > targetReps && repsMax <= 1000 ? repsMax : null;
   const isFirst = program.exercises.length === 0;
-  const position = isFirst ? 0 : program.exercises[program.exercises.length - 1].position + 1;
+  const position = isFirst ? 0 : Math.max(...program.exercises.map((e) => e.position)) + 1;
+  // A name that is not in the bank is saved to this coach's bank, in the group they chose.
+  const inBank = EXERCISE_BANK.some((g) => g.exercises.includes(name));
+  const saveToBank = !inBank && EXERCISE_GROUPS.includes(group);
 
   await prisma.$transaction(async (tx) => {
     await tx.exercise.create({
-      data: { programId: program.id, name, targetSets, targetReps, notes: notes || null, position },
+      data: { programId: program.id, partId: part.id, name, targetSets, targetReps, targetRepsMax, notes: notes || null, position },
     });
+    if (saveToBank) {
+      await tx.customExercise.upsert({
+        where: { coachId_name: { coachId: user.id, name } },
+        create: { coachId: user.id, name, group },
+        update: { group },
+      });
+    }
     // With fixed training days, the first exercise creates a planned workout
     // for each of those days in the program's month.
     if (isFirst && program.weeklyDays.length > 0) {
@@ -112,6 +140,42 @@ export async function deleteExercise(programId: string, exerciseId: string): Pro
   revalidatePath(`/programs/${program.id}`);
 }
 
+// ---- Parts ----
+
+/** "+ הוסף חלק": a new part at the end of the program. */
+export async function addPart(programId: string): Promise<void> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const position = Math.max(-1, ...program.parts.map((p) => p.position)) + 1;
+  await prisma.programPart.create({ data: { programId: program.id, position } });
+  revalidatePath(`/programs/${program.id}`);
+}
+
+/** Renames a part. An empty name (or the name by order) goes back to "חלק ראשון" and so on. */
+export async function renamePart(programId: string, partId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const index = program.parts.findIndex((p) => p.id === partId);
+  if (index < 0) return { error: "החלק לא נמצא." };
+  const name = text(formData, "name");
+  if (name.length > MAX_NAME) return { error: "השם ארוך מדי.", values: { name } };
+  await prisma.programPart.update({
+    where: { id: partId },
+    data: { name: name && name !== partTitle(null, index) ? name : null },
+  });
+  revalidatePath(`/programs/${program.id}`);
+  return {};
+}
+
+/** Deletes a part with its exercises. The last part of a program stays. */
+export async function deletePart(programId: string, partId: string): Promise<void> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  if (program.parts.length <= 1) return;
+  await prisma.programPart.deleteMany({ where: { id: partId, programId: program.id } });
+  revalidatePath(`/programs/${program.id}`);
+}
+
 // ---- Workouts ----
 
 export async function deleteSession(programId: string, sessionId: string): Promise<void> {
@@ -121,7 +185,7 @@ export async function deleteSession(programId: string, sessionId: string): Promi
   revalidatePath(`/programs/${program.id}`);
 }
 
-export type LoggedExercise = { exerciseId: string; sets: { reps: number; weight: number }[] };
+export type LoggedExercise = { exerciseId: string; note: string; sets: { reps: number; weight: number }[] };
 
 /**
  * Saves a logged workout: a planned one (sessionId) or a new one.
@@ -141,16 +205,30 @@ export async function logWorkout(
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי." };
 
   const byId = new Map(program.exercises.map((e) => [e.id, e]));
-  const sets: { exerciseId: string; exerciseName: string; exerciseIndex: number; setNumber: number; reps: number; weight: number }[] = [];
+  // The part names are copied only when the program has more than one part.
+  const partNames = new Map(program.parts.map((p, i) => [p.id, program.parts.length > 1 ? partTitle(p.name, i) : null]));
+  const sets: {
+    exerciseId: string;
+    exerciseName: string;
+    exerciseIndex: number;
+    partName: string | null;
+    setNumber: number;
+    reps: number;
+    weight: number;
+  }[] = [];
+  const exerciseNotes: { exerciseIndex: number; text: string }[] = [];
   let exerciseIndex = 0;
   for (const logged of input.exercises) {
     const exercise = byId.get(logged.exerciseId);
     if (!exercise || logged.sets.length === 0) continue;
+    const partName = partNames.get(exercise.partId) ?? null;
     logged.sets.slice(0, 50).forEach((s, i) => {
       const reps = Number.isFinite(s.reps) ? Math.max(0, Math.min(10000, Math.round(s.reps))) : 0;
       const weight = Number.isFinite(s.weight) ? Math.max(0, Math.min(10000, s.weight)) : 0;
-      sets.push({ exerciseId: exercise.id, exerciseName: exercise.name, exerciseIndex, setNumber: i + 1, reps, weight });
+      sets.push({ exerciseId: exercise.id, exerciseName: exercise.name, exerciseIndex, partName, setNumber: i + 1, reps, weight });
     });
+    const note = String(logged.note ?? "").trim().slice(0, MAX_NOTES);
+    if (note) exerciseNotes.push({ exerciseIndex, text: note });
     exerciseIndex++;
   }
 
@@ -163,6 +241,8 @@ export async function logWorkout(
         });
     await tx.setLog.deleteMany({ where: { sessionId: session.id } });
     await tx.setLog.createMany({ data: sets.map((s) => ({ ...s, sessionId: session.id })) });
+    await tx.exerciseNote.deleteMany({ where: { sessionId: session.id } });
+    await tx.exerciseNote.createMany({ data: exerciseNotes.map((n) => ({ ...n, sessionId: session.id })) });
   });
   revalidatePath(`/programs/${program.id}`);
   redirect(`/programs/${program.id}?tab=workouts`);

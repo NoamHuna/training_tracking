@@ -2,6 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { todayYMD, toYMD } from "@/lib/dates";
+import { partTitle } from "@/lib/parts";
 import { getOwnedProgram, getOwnedSession } from "@/lib/training";
 import { LogWorkoutForm } from "./LogWorkoutForm";
 
@@ -29,7 +30,12 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
         programId={program.id}
         sessionId={sessionId}
         initialDate={date}
-        exercises={program.exercises.map((e) => ({ id: e.id, name: e.name, sets: e.targetSets, reps: e.targetReps }))}
+        exercises={program.exercises.map((e) => {
+          // The part's title, only when the program has more than one part.
+          const partIndex = program.parts.findIndex((p) => p.id === e.partId);
+          const part = program.parts.length > 1 ? partTitle(program.parts[partIndex].name, partIndex) : null;
+          return { id: e.id, name: e.name, part, sets: e.targetSets, reps: e.targetReps, repsMax: e.targetRepsMax };
+        })}
       />
     </>
   );

@@ -15,9 +15,16 @@ export async function getOwnedTrainee(traineeId: string, coachId: string) {
 export async function getOwnedProgram(programId: string, coachId: string) {
   const program = await prisma.program.findFirst({
     where: { id: programId, trainee: { coachId } },
-    include: { trainee: true, exercises: { orderBy: { position: "asc" } } },
+    include: {
+      trainee: true,
+      parts: { orderBy: { position: "asc" } },
+      exercises: { orderBy: { position: "asc" } },
+    },
   });
   if (!program) notFound();
+  // The exercises in workout order: by part, then by their order in the program.
+  const partOrder = new Map(program.parts.map((p, i) => [p.id, i]));
+  program.exercises.sort((a, b) => (partOrder.get(a.partId) ?? 0) - (partOrder.get(b.partId) ?? 0) || a.position - b.position);
   return program;
 }
 
@@ -27,6 +34,7 @@ export async function getOwnedSession(sessionId: string, coachId: string) {
     include: {
       program: { include: { trainee: true } },
       sets: { orderBy: [{ exerciseIndex: "asc" }, { setNumber: "asc" }] },
+      exerciseNotes: true,
     },
   });
   if (!session) notFound();
