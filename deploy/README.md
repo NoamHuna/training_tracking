@@ -1,46 +1,61 @@
-# Hosting on Oracle Cloud
+# Running the app on the server (Oracle Cloud)
 
-> **ישן:** ההוראות כאן הן לגרסה הראשונה (Expo, קבצים סטטיים, תגית `expo-last`). הן יוחלפו בשלב 3 בהעלאה עם Docker.
+The server runs four Docker containers from `docker-compose.prod.yml`:
 
-The app builds to static files (`dist/`) served by Nginx on an Oracle Cloud VM.
+- `db`: PostgreSQL (the data, in the Docker volume `trainingtracking-prod_db-data`).
+- `app`: the app, built from `Dockerfile` (`next start`). Runs migrations on every start.
+- `caddy`: receives ports 80/443, gets the https certificate by itself, passes requests to `app` (`deploy/Caddyfile`).
+- `backup`: a compressed copy of the database once a day in `backups/`, the 14 newest are kept (`deploy/backup.sh`).
 
-> Data is still saved in each phone's browser, not on the server.
-> The server delivers the app; storing data centrally is Phase 2 (database + login).
+Settings and passwords are in `.env` on the server (from `deploy/server.env.example`), never in git.
 
-## 1. Create the server (once, in the Oracle Cloud console)
+## First time
 
-1. **Compute → Instances → Create instance.**
-   - Image: **Ubuntu 24.04**.
-   - Shape: an *Always Free* shape (e.g. `VM.Standard.A1.Flex`, 1 OCPU / 6 GB).
-   - SSH keys: upload your Mac's public key (`~/.ssh/id_ed25519.pub`; create one with `ssh-keygen -t ed25519` if you don't have it).
-2. Note the instance's **public IP address**.
-3. **Open ports 80 and 443:** Instance → Subnet → Security List → *Add Ingress Rules*:
-   source `0.0.0.0/0`, TCP, destination port `80`; repeat for `443`.
+1. Oracle Cloud console: the instance's subnet Security List allows TCP 80 and 443 from `0.0.0.0/0`.
+2. DNS: the domain (DuckDNS) points to the server's public IP.
+3. On the server, a read-only deploy key for GitHub, then clone:
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/github_deploy -N "" -C "training-server"
+   cat ~/.ssh/github_deploy.pub   # add in GitHub: repo Settings > Deploy keys (no write access)
+   printf 'Host github.com\n  IdentityFile ~/.ssh/github_deploy\n' >> ~/.ssh/config
+   git clone git@github.com:NoamHuna/training_tracking.git
+   cd training_tracking
+   ```
+4. `bash deploy/setup-server.sh`, then sign out and in again.
+5. `cp deploy/server.env.example .env` and fill it in (`nano .env`).
+6. `docker compose -f docker-compose.prod.yml up -d --build`
+7. First admin:
+   ```bash
+   docker compose -f docker-compose.prod.yml exec app npm run make-admin -- you@example.com "Your Name" "your-password"
+   ```
 
-## 2. Prepare the server (once, from your Mac)
-
-```bash
-scp -r deploy ubuntu@<server-ip>:~
-ssh ubuntu@<server-ip> 'bash ~/deploy/setup-server.sh'
-```
-
-This installs Nginx, opens the VM's own firewall (Oracle images block ports by default), and installs `nginx.conf`.
-
-## 3. Deploy (every time you want to update the site)
-
-```bash
-DEPLOY_HOST=ubuntu@<server-ip> npm run deploy
-```
-
-Builds the web app and uploads it. Then open `http://<server-ip>` on your phone.
-
-## 4. HTTPS (recommended, needs a domain name)
-
-Point a domain's DNS `A` record at the server IP, then on the server:
+## Every update (after merging a pull request)
 
 ```bash
-sudo apt-get install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d your-domain.com
+cd ~/training_tracking && bash deploy/update.sh
 ```
 
-HTTPS is needed for a proper "Add to Home Screen" app on iPhone.
+## Useful commands (on the server, in the project folder)
+
+```bash
+docker compose -f docker-compose.prod.yml ps              # what is running
+docker compose -f docker-compose.prod.yml logs -f app     # the app's messages (Ctrl+C to stop)
+docker compose -f docker-compose.prod.yml logs backup     # backup messages
+ls -lh backups/                                           # the backup files
+```
+
+## Backups
+
+Copy all backups to your Mac (run on the Mac):
+
+```bash
+scp "ubuntu@<server-ip>:training_tracking/backups/*.sql.gz" ~/Downloads/
+```
+
+Restore one backup (on the server; replaces the current data):
+
+```bash
+docker compose -f docker-compose.prod.yml stop app
+gunzip -c backups/<file>.sql.gz | docker compose -f docker-compose.prod.yml exec -T db sh -c 'dropdb -U postgres training && createdb -U postgres training && psql -q -U postgres training'
+docker compose -f docker-compose.prod.yml start app
+```

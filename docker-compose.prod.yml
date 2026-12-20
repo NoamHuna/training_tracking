@@ -1,0 +1,76 @@
+# The app on the server. Run on the server, in the project folder:
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# (deploy/update.sh does this after "git pull".) Settings and passwords come
+# from the ".env" file next to this one (copy deploy/server.env.example).
+# Not for your computer: there, use "docker compose up" (docker-compose.yml).
+
+name: trainingtracking-prod
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: training
+    # No ports: only the app and the backup reach the database, inside Docker.
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d training"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/training
+    # No ports: Caddy (below) receives the visitors and passes them on.
+
+  # Receives everything from the internet (ports 80 and 443), gets and renews
+  # the https certificate by itself (Let's Encrypt), and passes requests to the app.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Light daily backup: once a day a compressed copy of the whole database is
+  # written to the "backups" folder next to this file. The last 14 are kept.
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: training
+    volumes:
+      - ./backups:/backups
+      - ./deploy/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:

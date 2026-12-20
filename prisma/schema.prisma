@@ -14,15 +14,20 @@ datasource db {
 // A coach who can sign in. The first admin is added with "npm run make-admin";
 // admins add the other coaches on the users screen.
 model User {
-  id         String           @id @default(cuid())
-  email      String           @unique // always lower case
-  name       String
-  isAdmin    Boolean          @default(false)
-  createdAt  DateTime         @default(now())
-  sessions   Session[]
-  loginCodes LoginCode[]
-  trainees   Trainee[]
-  exercises  CustomExercise[]
+  id           String           @id @default(cuid())
+  email        String           @unique // always lower case
+  name         String
+  isAdmin      Boolean          @default(false)
+  // Salted hash of the password (src/lib/passwords.ts). Empty: cannot sign in
+  // until the admin sets a password on the users screen.
+  passwordHash String?
+  // Wrong passwords in a row; after 5 the account is locked until lockedUntil.
+  failedLogins Int              @default(0)
+  lockedUntil  DateTime?
+  createdAt    DateTime         @default(now())
+  sessions     Session[]
+  trainees     Trainee[]
+  exercises    CustomExercise[]
 }
 
 // A signed-in device. The browser keeps a random token in a cookie; only its
@@ -35,17 +40,6 @@ model Session {
   createdAt  DateTime @default(now())
   lastUsedAt DateTime @default(now())
   // No expiry: a session lasts until the coach signs out (or is removed).
-}
-
-// The 6-digit sign-in code sent by email (only its hash), one per user.
-model LoginCode {
-  id        String   @id @default(cuid())
-  userId    String   @unique
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  codeHash  String
-  attempts  Int      @default(0)
-  createdAt DateTime @default(now())
-  expiresAt DateTime
 }
 
 // Someone whose email is not on the list asked to join. An admin approves or rejects.

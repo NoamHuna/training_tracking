@@ -12,6 +12,8 @@ const rubik = Rubik({
 export const metadata: Metadata = {
   title: "מעקב אימונים",
   description: "מעקב אימונים למאמנים אישיים",
+  // iPhone "Add to Home Screen": open full screen, with this name under the icon.
+  appleWebApp: { capable: true, title: "מעקב אימונים", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {

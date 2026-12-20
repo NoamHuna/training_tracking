@@ -18,6 +18,10 @@ export function AddUserForm() {
           <span className="mb-1 block text-sm font-medium text-blue-900">מייל</span>
           <input name="email" type="email" dir="ltr" required defaultValue={state.email} className={input} />
         </label>
+        <label className="block md:flex-1">
+          <span className="mb-1 block text-sm font-medium text-blue-900">סיסמה</span>
+          <input name="password" type="text" dir="ltr" required minLength={6} autoComplete="off" className={input} />
+        </label>
         <button type="submit" disabled={pending} className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white disabled:opacity-60">
           הוספה
         </button>

@@ -3,6 +3,7 @@ import { requireAdmin } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { approveRequest, deleteUser, rejectRequest } from "./actions";
 import { AddUserForm } from "./AddUserForm";
+import { SetPasswordForm } from "./SetPasswordForm";
 import { ConfirmRemove } from "@/components/ConfirmRemove";
 
 const primary = "rounded-md bg-blue-600 px-3 py-1 text-sm font-medium text-white";
@@ -70,7 +71,11 @@ export default async function UsersPage() {
                     {u.email}
                   </p>
                 </div>
-                {u.id !== me.id && <ConfirmRemove remove={deleteUser.bind(null, u.id)} />}
+                <div className="flex flex-wrap items-center gap-2">
+                  {!u.passwordHash && <span className="text-sm text-red-600">אין סיסמה</span>}
+                  <SetPasswordForm userId={u.id} hasPassword={Boolean(u.passwordHash)} />
+                  {u.id !== me.id && <ConfirmRemove remove={deleteUser.bind(null, u.id)} />}
+                </div>
               </li>
             ))}
           </ul>
