@@ -1,5 +1,6 @@
 "use client";
 
+import type { MethodKind } from "@prisma/client";
 import { useActionState, useMemo, useState } from "react";
 import { input, label, primaryButton, secondaryButton } from "@/components/forms";
 import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup, isBankName, matchesSearch, MIN_SEARCH } from "@/lib/exerciseBank";
@@ -13,15 +14,20 @@ export type CustomExercise = { group: string; name: string };
  * exercises are suggested under the name (by their English or hidden Hebrew
  * name). A new name is saved to the coach's bank: before adding, the coach
  * picks its group (a guess is already chosen).
+ *
+ * In a work method ("+ תרגיל לשיטה") there are no sets (the rounds decide),
+ * and in a method by time no reps either.
  */
 export function AddExerciseForm({
   programId,
   partId,
   customExercises,
+  method,
 }: {
   programId: string;
   partId: string;
   customExercises: CustomExercise[];
+  method?: { id: string; kind: MethodKind };
 }) {
   const [open, setOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
@@ -52,12 +58,17 @@ export function AddExerciseForm({
   const suggestions = suggestExercises(name, customExercises);
 
   if (!open) {
-    return (
+    return method ? (
+      <button type="button" onClick={() => setOpen(true)} className="py-2 text-sm font-medium text-blue-700">
+        + תרגיל לשיטה
+      </button>
+    ) : (
       <button type="button" onClick={() => setOpen(true)} className={primaryButton}>
         הוסף תרגיל
       </button>
     );
   }
+  const withReps = method?.kind !== "TIME";
   const values = state.values;
   return (
     <form
@@ -69,9 +80,10 @@ export function AddExerciseForm({
           setGroup(guessGroup(trimmed));
         }
       }}
-      className="space-y-4 rounded-xl border border-gray-200 bg-white p-5"
+      className={method ? "w-full space-y-4 py-3" : "w-full space-y-4 rounded-xl border border-gray-200 bg-white p-5"}
     >
-      <h2 className="font-semibold text-gray-900">הוסף תרגיל</h2>
+      <h2 className="font-semibold text-gray-900">{method ? "תרגיל לשיטה" : "הוסף תרגיל"}</h2>
+      {method && <input type="hidden" name="methodId" value={method.id} />}
       <div>
         <span className={label}>שם התרגיל</span>
         <div className="flex gap-2">
@@ -118,11 +130,14 @@ export function AddExerciseForm({
           </button>
         </div>
       </div>
-      <div className="flex gap-3">
-        <label className="block flex-1">
-          <span className={label}>סטים</span>
-          <input name="sets" type="number" inputMode="numeric" min={1} max={50} defaultValue={values?.sets ?? 3} className={`${input} text-center`} />
-        </label>
+      {withReps && (
+        <div className="flex gap-3">
+          {!method && (
+            <label className="block flex-1">
+              <span className={label}>סטים</span>
+              <input name="sets" type="number" inputMode="numeric" min={1} max={50} defaultValue={values?.sets ?? 3} className={`${input} text-center`} />
+            </label>
+      )}
         <label className="block flex-1">
           <span className={label}>חזרות</span>
           <input
@@ -154,6 +169,7 @@ export function AddExerciseForm({
           />
         </label>
       </div>
+      )}
       <label className="block">
         <span className={label}>הערות</span>
         <input name="notes" maxLength={1000} defaultValue={values?.notes} className={input} />
