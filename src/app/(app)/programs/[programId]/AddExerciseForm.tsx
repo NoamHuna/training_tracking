@@ -2,15 +2,17 @@
 
 import { useActionState, useMemo, useState } from "react";
 import { input, label, primaryButton, secondaryButton } from "@/components/forms";
-import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup } from "@/lib/exerciseBank";
+import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup, isBankName, matchesSearch, MIN_SEARCH } from "@/lib/exerciseBank";
 import { addExercise, type FormState } from "../../actions";
 
 export type CustomExercise = { group: string; name: string };
 
 /**
  * "הוסף תרגיל": a name from the exercise bank or a new name, sets, reps (a
- * number or a range) and notes. A new name is saved to the coach's bank: before
- * adding, the coach picks its group (a guess is already chosen).
+ * number or a range) and notes. From the second letter typed, matching
+ * exercises are suggested under the name (by their English or hidden Hebrew
+ * name). A new name is saved to the coach's bank: before adding, the coach
+ * picks its group (a guess is already chosen).
  */
 export function AddExerciseForm({
   programId,
@@ -24,6 +26,8 @@ export function AddExerciseForm({
   const [open, setOpen] = useState(false);
   const [bankOpen, setBankOpen] = useState(false);
   const [name, setName] = useState("");
+  // The suggestions under the name: shown while typing, hidden after a pick.
+  const [suggestOpen, setSuggestOpen] = useState(false);
   // The group question for a name that is not in the bank.
   const [group, setGroup] = useState<string | null>(null);
   // Reps and the range end are kept here so the range end starts above the reps.
@@ -44,8 +48,8 @@ export function AddExerciseForm({
     return result;
   }, {});
 
-  const inBank = (n: string) =>
-    EXERCISE_BANK.some((g) => g.exercises.includes(n)) || customExercises.some((e) => e.name === n);
+  const inBank = (n: string) => isBankName(n) || customExercises.some((e) => e.name === n);
+  const suggestions = suggestExercises(name, customExercises);
 
   if (!open) {
     return (
@@ -71,18 +75,44 @@ export function AddExerciseForm({
       <div>
         <span className={label}>שם התרגיל</span>
         <div className="flex gap-2">
-          <input
-            name="name"
-            required
-            maxLength={100}
-            placeholder="בחר מהבנק או הקלד שם"
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              setGroup(null);
-            }}
-            className={input}
-          />
+          <div className="relative min-w-0 flex-1">
+            <input
+              name="name"
+              required
+              maxLength={100}
+              autoComplete="off"
+              placeholder="הקלד שם או בחר מהבנק"
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                setGroup(null);
+                setSuggestOpen(true);
+              }}
+              onBlur={() => setSuggestOpen(false)}
+              className={input}
+            />
+            {suggestOpen && suggestions.length > 0 && (
+              <ul className="absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
+                {suggestions.map((n) => (
+                  <li key={n}>
+                    <button
+                      type="button"
+                      // Before the input's blur, so the pick is not lost.
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setName(n);
+                        setGroup(null);
+                        setSuggestOpen(false);
+                      }}
+                      className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50"
+                    >
+                      {n}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <button type="button" onClick={() => setBankOpen(true)} className={`${secondaryButton} shrink-0 px-3`}>
             בנק תרגילים
           </button>
@@ -181,6 +211,24 @@ export function AddExerciseForm({
   );
 }
 
+/** The most suggestions shown under the name. */
+const MAX_SUGGESTIONS = 8;
+
+/**
+ * Bank and custom exercises that match what was typed, from the second letter.
+ * Empty when the name is already exactly one of them.
+ */
+function suggestExercises(search: string, customExercises: CustomExercise[]): string[] {
+  const q = search.trim();
+  if (q.length < MIN_SEARCH) return [];
+  const all = [
+    ...EXERCISE_BANK.flatMap((g) => g.exercises.map((e) => ({ name: e.name, he: e.he as string | undefined }))),
+    ...customExercises.map((e) => ({ name: e.name, he: undefined })),
+  ];
+  if (all.some((e) => e.name === q)) return [];
+  return all.filter((e) => matchesSearch(q, [e.name, e.he])).slice(0, MAX_SUGGESTIONS).map((e) => e.name);
+}
+
 /** The smallest range end: one above the reps (2 when the reps are empty). */
 function repsMin(reps: string) {
   const n = Number(reps);
@@ -199,14 +247,21 @@ function ExerciseBank({
 }) {
   const [search, setSearch] = useState("");
   const groups = useMemo(() => {
-    const q = search.trim();
+    // From the second letter, only matching exercises (by English or Hebrew name).
+    const q = search.trim().length >= MIN_SEARCH ? search : "";
     // The coach's own exercises at the end of their group.
     const all = EXERCISE_BANK.map(({ group, exercises }) => ({
       group,
-      exercises: [...exercises, ...customExercises.filter((e) => e.group === group).map((e) => e.name)],
+      exercises: [
+        ...exercises.map((e) => ({ name: e.name, he: e.he as string | undefined })),
+        ...customExercises.filter((e) => e.group === group).map((e) => ({ name: e.name, he: undefined })),
+      ],
     }));
     return all
-      .map(({ group, exercises }) => ({ group, exercises: q ? exercises.filter((e) => e.includes(q)) : exercises }))
+      .map(({ group, exercises }) => ({
+        group,
+        exercises: exercises.filter((e) => matchesSearch(q, [e.name, e.he])).map((e) => e.name),
+      }))
       .filter((g) => g.exercises.length > 0);
   }, [search, customExercises]);
 
