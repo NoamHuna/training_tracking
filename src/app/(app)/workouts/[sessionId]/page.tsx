@@ -2,12 +2,14 @@ import { notFound } from "next/navigation";
 import { Card, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, toYMD } from "@/lib/dates";
+import { bestSet, changeFromLast, exerciseKey, getTraineeHistory, isNewRecord, measureOf } from "@/lib/progress";
 import { getOwnedSession } from "@/lib/training";
 
 // Up to two decimals, with thousands separators (as in the first version).
 const num = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 
-// A logged workout: a summary, a table for each exercise, and the notes.
+// A logged workout: a summary, a table for each exercise with the change from
+// last time and a new personal record, and the notes.
 export default async function WorkoutPage({ params }: PageProps<"/workouts/[sessionId]">) {
   const { sessionId } = await params;
   const user = await requireUser();
@@ -48,6 +50,19 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
   const volume = (sets: { reps: number; weight: number }[]) => sets.reduce((a, s) => a + s.reps * s.weight, 0);
   const program = session.program;
 
+  // Each exercise compared with its workout before this one.
+  const history = await getTraineeHistory(program.traineeId);
+  const progress = (name: string) => {
+    const workouts = history.get(exerciseKey(name))?.workouts ?? [];
+    const index = workouts.findIndex((w) => w.sessionId === session.id);
+    if (index <= 0) return null;
+    const measure = measureOf(workouts);
+    return {
+      change: changeFromLast(bestSet(workouts[index - 1].sets, measure), bestSet(workouts[index].sets, measure), measure),
+      record: isNewRecord(workouts, session.id),
+    };
+  };
+
   return (
     <>
       <PageHeader
@@ -81,8 +96,21 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
           const body = (ex: LoggedExercise) => {
             // In a work method by time, seconds were logged instead of reps.
             const byTime = ex.sets.some((s) => s.seconds !== null);
+            const p = progress(ex.name);
             return (
               <>
+                {p && (
+                  <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+                    {p.record && (
+                      <span className="rounded-md bg-amber-100 px-2 py-0.5 font-medium text-amber-800">🏆 שיא חדש</span>
+                    )}
+                    <span
+                      className={p.change.better > 0 ? "text-green-700" : p.change.better < 0 ? "text-red-700" : "text-gray-500"}
+                    >
+                      {p.change.text}
+                    </span>
+                  </div>
+                )}
                 <table className="w-full text-center text-sm">
                   <thead>
                     <tr className="text-gray-500">
@@ -104,14 +132,18 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
                   </tbody>
                 </table>
                 {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volume(ex.sets))} ק&quot;ג</p>}
-                {notes.has(ex.index) && <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>}
+                {notes.has(ex.index) && (
+                  <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>
+                )}
               </>
             );
           };
           return (
             <div key={first.index} className="space-y-4">
               {first.part !== null && first.part !== exercises[i - 1]?.part && (
-                <h2 className={`text-lg font-semibold text-blue-900 ${i > 0 ? "border-t-2 border-blue-200 pt-4" : ""}`}>{first.part}</h2>
+                <h2 className={`text-lg font-semibold text-blue-900 ${i > 0 ? "border-t-2 border-blue-200 pt-4" : ""}`}>
+                  {first.part}
+                </h2>
               )}
               {first.methodId ? (
                 <div className="overflow-hidden rounded-xl border-2 border-blue-300 bg-white">
