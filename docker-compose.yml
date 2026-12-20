@@ -7,6 +7,9 @@
 # Ports 3100 and 5433 (not the usual 3000 and 5432) so this can run next to
 # the Expert System project at the same time.
 
+# A fixed name, so the same database is used whatever the folder is called.
+name: trainingtracking
+
 services:
   db:
     image: postgres:16

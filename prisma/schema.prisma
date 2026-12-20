@@ -34,8 +34,7 @@ model Session {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
   lastUsedAt DateTime @default(now())
-  // Moves forward each time the device is used (30 days from the last use).
-  expiresAt  DateTime
+  // No expiry: a session lasts until the coach signs out (or is removed).
 }
 
 // The 6-digit sign-in code sent by email (only its hash), one per user.
