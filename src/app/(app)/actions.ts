@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { daysInMonthOn, fromYMD, isYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { EXERCISE_BANK, EXERCISE_GROUPS } from "@/lib/exerciseBank";
+import { EXERCISE_GROUPS, isBankName } from "@/lib/exerciseBank";
 import { partTitle } from "@/lib/parts";
 import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES } from "@/lib/training";
 
@@ -101,7 +101,7 @@ export async function addExercise(
   const isFirst = program.exercises.length === 0;
   const position = isFirst ? 0 : Math.max(...program.exercises.map((e) => e.position)) + 1;
   // A name that is not in the bank is saved to this coach's bank, in the group they chose.
-  const inBank = EXERCISE_BANK.some((g) => g.exercises.includes(name));
+  const inBank = isBankName(name);
   const saveToBank = !inBank && EXERCISE_GROUPS.includes(group);
 
   await prisma.$transaction(async (tx) => {
