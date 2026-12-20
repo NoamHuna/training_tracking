@@ -1,0 +1,7 @@
+# Caddy: the front door of the server. SITE_DOMAIN comes from .env.
+# Caddy gets the https certificate for this name by itself, and sends
+# plain http visitors to https.
+{$SITE_DOMAIN} {
+	encode gzip
+	reverse_proxy app:3000
+}

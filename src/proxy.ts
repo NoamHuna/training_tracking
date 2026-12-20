@@ -14,6 +14,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Pages only: not the app's own files (scripts, styles, fonts) or the icon.
-  matcher: ["/((?!_next/|favicon.ico).*)"],
+  // Pages only: not the app's own files (scripts, styles, fonts), the icons or the home-screen settings.
+  matcher: ["/((?!_next/|favicon.ico|icon.png|apple-icon.png|manifest.webmanifest).*)"],
 };

@@ -1,26 +1,46 @@
 #!/usr/bin/env bash
-# One-time setup of an Oracle Cloud Ubuntu VM. Run ON THE SERVER:
-#   bash setup-server.sh
+# One-time preparation of the Oracle Cloud Ubuntu server. Run ON THE SERVER,
+# in the project folder:
+#   bash deploy/setup-server.sh
+# Safe to run again: steps already done are skipped.
 set -euo pipefail
 
-SITE_DIR=/var/www/training
+echo "==> Stopping the old version (Nginx), if it is there"
+if systemctl list-unit-files nginx.service >/dev/null 2>&1; then
+  sudo systemctl disable --now nginx || true
+fi
 
+echo "==> Opening ports 80 and 443 in the server's own firewall"
+# Oracle's Ubuntu images block incoming traffic here, in addition to the
+# Security List in the Oracle Cloud console.
 sudo apt-get update
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx iptables-persistent
-
-# Oracle's Ubuntu images block incoming traffic in the VM's own firewall,
-# in addition to the cloud Security List. Open web ports here too.
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent
+for PORT in 80 443; do
+  if ! sudo iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null; then
+    sudo iptables -I INPUT -p tcp --dport "$PORT" -j ACCEPT
+  fi
+done
+if ! sudo iptables -C INPUT -p udp --dport 443 -j ACCEPT 2>/dev/null; then
+  sudo iptables -I INPUT -p udp --dport 443 -j ACCEPT
+fi
 sudo netfilter-persistent save
 
-sudo mkdir -p "$SITE_DIR"
-sudo chown "$USER":"$USER" "$SITE_DIR"
+# Docker after the firewall rules are saved, so its own rules are not saved with them.
+echo "==> Installing Docker"
+if ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com | sudo sh
+fi
+sudo usermod -aG docker "$USER"
 
-sudo cp "$(dirname "$0")/nginx.conf" /etc/nginx/sites-available/training
-sudo ln -sf /etc/nginx/sites-available/training /etc/nginx/sites-enabled/training
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t
-sudo systemctl reload nginx
+echo "==> Adding 2 GB of swap if the server has little memory (building needs it)"
+MEM_MB=$(free -m | awk '/^Mem:/ {print $2}')
+if [ "$MEM_MB" -lt 3000 ] && [ ! -f /swapfile ]; then
+  sudo fallocate -l 2G /swapfile
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo "/swapfile none swap sw 0 0" | sudo tee -a /etc/fstab >/dev/null
+fi
 
-echo "Server ready. Now run 'npm run deploy' from your Mac."
+echo
+echo "Server ready. Sign out (exit) and sign in again with ssh, so Docker works without sudo."

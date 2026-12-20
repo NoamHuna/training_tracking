@@ -63,7 +63,13 @@ npm run build
 4. ב-GitHub רצות אותן בדיקות לבד, וגם בדיקה שה-migrations עובדים על מסד ריק (לשונית **Checks**). כשהן ירוקות, ממזגים.
 
 ### השרת
-האתר: http://tracktaining.duckdns.org/ . כרגע מוצגת בו הגרסה הראשונה. ההעלאה של הגרסה החדשה (עם Docker) תיבנה בשלב 3.
+האתר: https://tracktaining.duckdns.org/ . רץ על שרת Oracle Cloud עם Docker (`docker-compose.prod.yml`), עם https אוטומטי וגיבוי יומי של המסד. ההוראות המלאות ב-`deploy/README.md`.
+
+אחרי שממזגים PR, מעדכנים את השרת בפקודה אחת (בשרת):
+
+```bash
+cd ~/training_tracking && bash deploy/update.sh
+```
 
 ### כשמשהו לא עובד
 - **`docker compose up` נכשל עם "port is already allocated":** משהו אחר משתמש בפורט 3100 או 5433. עוצרים אותו, או מריצים `docker compose down` ומנסים שוב.
@@ -86,6 +92,7 @@ docker compose up --build
 | `src/components/` | רכיבי ממשק משותפים |
 | `prisma/` | מבנה מסד הנתונים וה-migrations |
 | `docker/`, `docker-compose.yml` | סביבת הפיתוח |
+| `Dockerfile`, `docker-compose.prod.yml`, `deploy/` | השרת: האפליקציה, https (Caddy), גיבוי ועדכון |
 | `scripts/` | פקודות עזר (המנהל הראשון) |
 | `.github/workflows/` | הבדיקה האוטומטית ב-GitHub |
 | `CLAUDE.md` | הוראות העבודה לפרויקט |

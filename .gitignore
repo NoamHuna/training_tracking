@@ -19,3 +19,4 @@ npm-debug.log*
 # env files: secrets, never commit (only the example)
 .env*
 !.env.example
+/backups/
