@@ -5,10 +5,12 @@ import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, formatMonth, todayYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { methodIcon, methodLabel } from "@/lib/methods";
 import { partTitle, repsText } from "@/lib/parts";
 import { getOwnedProgram } from "@/lib/training";
-import { addPart, deleteExercise, deletePart, deleteSession } from "../../actions";
+import { addPart, deleteExercise, deleteMethod, deletePart, deleteSession } from "../../actions";
 import { AddExerciseForm } from "./AddExerciseForm";
+import { AddMethodForm, EditMethod } from "./MethodForms";
 import { PartTitle } from "./PartTitle";
 
 // A program: two tabs, exercises and workouts, and "+ אימון" for a workout that was not planned.
@@ -62,7 +64,49 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
       {!showWorkouts ? (
         <div className="space-y-6">
           {program.parts.map((part, partIndex) => {
+            // The exercises are already in workout order; a work method stands
+            // at the place of its first exercise, or at its own place when empty.
             const exercises = program.exercises.filter((e) => e.partId === part.id);
+            const methods = program.methods.filter((m) => m.partId === part.id);
+            type Item = { method: (typeof methods)[number] | null; exercises: typeof exercises; position: number };
+            const items: Item[] = [];
+            for (const e of exercises) {
+              const method = e.methodId ? (methods.find((m) => m.id === e.methodId) ?? null) : null;
+              const last = items.at(-1);
+              if (method && last?.method?.id === method.id) last.exercises.push(e);
+              else items.push({ method, exercises: [e], position: method ? method.position : e.position });
+            }
+            for (const m of methods) {
+              if (!items.some((i) => i.method?.id === m.id)) items.push({ method: m, exercises: [], position: m.position });
+            }
+            items.sort((x, y) => x.position - y.position);
+            // The exercises are numbered across the part, methods included.
+            const numbers = new Map(items.flatMap((i) => i.exercises).map((e, i) => [e.id, i + 1]));
+            const exerciseRow = (e: (typeof exercises)[number], withChips: boolean) => (
+              <li key={e.id} className="flex items-start gap-3 py-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
+                  {numbers.get(e.id)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-gray-900">{e.name}</p>
+                  {withChips && (
+                    <div className="mt-1 flex gap-2 text-sm">
+                      {!e.methodId && <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{e.targetSets} סטים</span>}
+                      <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{repsText(e.targetReps, e.targetRepsMax)}</span>
+                    </div>
+                  )}
+                  {e.notes && <p className="mt-1 text-sm text-gray-500">{e.notes}</p>}
+                </div>
+                <ConfirmRemove remove={deleteExercise.bind(null, program.id, e.id)} />
+              </li>
+            );
+            // Exercises outside a method that follow each other share one card.
+            const groups: Item[][] = [];
+            for (const item of items) {
+              const last = groups.at(-1);
+              if (!item.method && last && !last[0].method) last.push(item);
+              else groups.push([item]);
+            }
             return (
               <section key={part.id} className={`space-y-4 ${manyParts && partIndex > 0 ? "border-t-2 border-blue-200 pt-6" : ""}`}>
                 {manyParts && (
@@ -71,31 +115,49 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
                     <ConfirmRemove remove={deletePart.bind(null, program.id, part.id)} />
                   </div>
                 )}
-                <Card>
-                  {exercises.length === 0 ? (
+                {items.length === 0 && (
+                  <Card>
                     <EmptyState>{manyParts ? "אין תרגילים בחלק הזה" : "אין תרגילים בתוכנית"}</EmptyState>
-                  ) : (
-                    <ul className="-my-3 divide-y divide-gray-100">
-                      {exercises.map((e, i) => (
-                        <li key={e.id} className="flex items-start gap-3 py-3">
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
-                            {i + 1}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="font-medium text-gray-900">{e.name}</p>
-                            <div className="mt-1 flex gap-2 text-sm">
-                              <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{e.targetSets} סטים</span>
-                              <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{repsText(e.targetReps, e.targetRepsMax)}</span>
-                            </div>
-                            {e.notes && <p className="mt-1 text-sm text-gray-500">{e.notes}</p>}
-                          </div>
-                          <ConfirmRemove remove={deleteExercise.bind(null, program.id, e.id)} />
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Card>
-                <AddExerciseForm programId={program.id} partId={part.id} customExercises={customExercises} />
+                  </Card>
+                )}
+                {groups.map((group) => {
+                  const method = group[0].method;
+                  if (!method) {
+                    return (
+                      <Card key={group[0].exercises[0].id}>
+                        <ul className="-my-3 divide-y divide-gray-100">{group.map((i) => exerciseRow(i.exercises[0], true))}</ul>
+                      </Card>
+                    );
+                  }
+                  return (
+                    <div key={method.id} className="overflow-hidden rounded-xl border-2 border-blue-300 bg-white">
+                      <div className="flex flex-wrap items-center gap-3 bg-blue-50 px-4 py-2">
+                        <h3 className="min-w-0 flex-1 font-semibold text-blue-900">
+                          {methodIcon(method.kind)} {methodLabel(method)}
+                        </h3>
+                        <EditMethod programId={program.id} method={method} />
+                        <ConfirmRemove remove={deleteMethod.bind(null, program.id, method.id)} />
+                      </div>
+                      <div className="px-4">
+                        {group[0].exercises.length > 0 && (
+                          <ul className="divide-y divide-gray-100 border-b border-gray-100">
+                            {group[0].exercises.map((e) => exerciseRow(e, method.kind !== "TIME"))}
+                          </ul>
+                        )}
+                        <AddExerciseForm
+                          programId={program.id}
+                          partId={part.id}
+                          customExercises={customExercises}
+                          method={{ id: method.id, kind: method.kind }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex flex-wrap gap-2">
+                  <AddExerciseForm programId={program.id} partId={part.id} customExercises={customExercises} />
+                  <AddMethodForm programId={program.id} partId={part.id} />
+                </div>
               </section>
             );
           })}

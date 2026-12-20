@@ -2,6 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { todayYMD, toYMD } from "@/lib/dates";
+import { methodIcon, methodLabel } from "@/lib/methods";
 import { partTitle } from "@/lib/parts";
 import { getOwnedProgram, getOwnedSession } from "@/lib/training";
 import { LogWorkoutForm } from "./LogWorkoutForm";
@@ -34,7 +35,10 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
           // The part's title, only when the program has more than one part.
           const partIndex = program.parts.findIndex((p) => p.id === e.partId);
           const part = program.parts.length > 1 ? partTitle(program.parts[partIndex].name, partIndex) : null;
-          return { id: e.id, name: e.name, part, sets: e.targetSets, reps: e.targetReps, repsMax: e.targetRepsMax };
+          // A work method: its title, and in a method by time the planned seconds.
+          const m = e.methodId ? program.methods.find((x) => x.id === e.methodId) : undefined;
+          const method = m ? { id: m.id, label: `${methodIcon(m.kind)} ${methodLabel(m)}`, seconds: m.kind === "TIME" ? (m.workSeconds ?? 0) : null } : null;
+          return { id: e.id, name: e.name, part, sets: e.targetSets, reps: e.targetReps, repsMax: e.targetRepsMax, method };
         })}
       />
     </>

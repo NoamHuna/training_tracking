@@ -15,11 +15,34 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
   if (!session.isLogged) notFound();
 
   // The sets grouped by exercise, in the order they were logged.
-  const exercises: { index: number; name: string; part: string | null; sets: typeof session.sets }[] = [];
+  type LoggedExercise = {
+    index: number;
+    name: string;
+    part: string | null;
+    methodId: string | null;
+    methodLabel: string | null;
+    sets: typeof session.sets;
+  };
+  const exercises: LoggedExercise[] = [];
   for (const set of session.sets) {
     const last = exercises.at(-1);
     if (last?.index === set.exerciseIndex) last.sets.push(set);
-    else exercises.push({ index: set.exerciseIndex, name: set.exerciseName, part: set.partName, sets: [set] });
+    else
+      exercises.push({
+        index: set.exerciseIndex,
+        name: set.exerciseName,
+        part: set.partName,
+        methodId: set.methodId,
+        methodLabel: set.methodLabel,
+        sets: [set],
+      });
+  }
+  // The exercises of one work method stand together under its title.
+  const groups: LoggedExercise[][] = [];
+  for (const ex of exercises) {
+    const last = groups.at(-1);
+    if (ex.methodId && last?.[0].methodId === ex.methodId) last.push(ex);
+    else groups.push([ex]);
   }
   const notes = new Map(session.exerciseNotes.map((n) => [n.exerciseIndex, n.text]));
   const volume = (sets: { reps: number; weight: number }[]) => sets.reduce((a, s) => a + s.reps * s.weight, 0);
@@ -52,37 +75,62 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
           </Card>
         )}
 
-        {exercises.map((ex, i) => (
-          <div key={ex.index} className="space-y-4">
-            {ex.part !== null && ex.part !== exercises[i - 1]?.part && (
-              <h2 className={`text-lg font-semibold text-blue-900 ${i > 0 ? "border-t-2 border-blue-200 pt-4" : ""}`}>{ex.part}</h2>
-            )}
-            <Card title={ex.name}>
-              <table className="w-full text-center text-sm">
-                <thead>
-                  <tr className="text-gray-500">
-                    <th className="py-1 font-medium">סט</th>
-                    <th className="py-1 font-medium">חזרות</th>
-                    <th className="py-1 font-medium">משקל (ק&quot;ג)</th>
-                    <th className="py-1 font-medium">נפח</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ex.sets.map((s) => (
-                    <tr key={s.id} className="odd:bg-gray-50">
-                      <td className="py-1.5 font-bold text-blue-700">{s.setNumber}</td>
-                      <td className="py-1.5">{s.reps}</td>
-                      <td className="py-1.5">{num(s.weight)}</td>
-                      <td className="py-1.5 font-medium">{num(s.reps * s.weight)}</td>
+        {groups.map((group) => {
+          const first = group[0];
+          const i = exercises.indexOf(first);
+          const body = (ex: LoggedExercise) => {
+            // In a work method by time, seconds were logged instead of reps.
+            const byTime = ex.sets.some((s) => s.seconds !== null);
+            return (
+              <>
+                <table className="w-full text-center text-sm">
+                  <thead>
+                    <tr className="text-gray-500">
+                      <th className="py-1 font-medium">{ex.methodId ? "סבב" : "סט"}</th>
+                      <th className="py-1 font-medium">{byTime ? "שניות" : "חזרות"}</th>
+                      <th className="py-1 font-medium">משקל (ק&quot;ג)</th>
+                      {!byTime && <th className="py-1 font-medium">נפח</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volume(ex.sets))} ק&quot;ג</p>
-              {notes.has(ex.index) && <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>}
-            </Card>
-          </div>
-        ))}
+                  </thead>
+                  <tbody>
+                    {ex.sets.map((s) => (
+                      <tr key={s.id} className="odd:bg-gray-50">
+                        <td className="py-1.5 font-bold text-blue-700">{s.setNumber}</td>
+                        <td className="py-1.5">{byTime ? s.seconds : s.reps}</td>
+                        <td className="py-1.5">{num(s.weight)}</td>
+                        {!byTime && <td className="py-1.5 font-medium">{num(s.reps * s.weight)}</td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volume(ex.sets))} ק&quot;ג</p>}
+                {notes.has(ex.index) && <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>}
+              </>
+            );
+          };
+          return (
+            <div key={first.index} className="space-y-4">
+              {first.part !== null && first.part !== exercises[i - 1]?.part && (
+                <h2 className={`text-lg font-semibold text-blue-900 ${i > 0 ? "border-t-2 border-blue-200 pt-4" : ""}`}>{first.part}</h2>
+              )}
+              {first.methodId ? (
+                <div className="overflow-hidden rounded-xl border-2 border-blue-300 bg-white">
+                  <h2 className="bg-blue-50 px-4 py-2 font-semibold text-blue-900">{first.methodLabel}</h2>
+                  <div className="divide-y divide-gray-100 px-4">
+                    {group.map((ex) => (
+                      <section key={ex.index} className="py-4">
+                        <h3 className="mb-2 font-semibold text-gray-900">{ex.name}</h3>
+                        {body(ex)}
+                      </section>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <Card title={first.name}>{body(first)}</Card>
+              )}
+            </div>
+          );
+        })}
       </div>
     </>
   );

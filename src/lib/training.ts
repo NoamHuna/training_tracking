@@ -19,12 +19,19 @@ export async function getOwnedProgram(programId: string, coachId: string) {
       trainee: true,
       parts: { orderBy: { position: "asc" } },
       exercises: { orderBy: { position: "asc" } },
+      methods: { orderBy: { position: "asc" } },
     },
   });
   if (!program) notFound();
-  // The exercises in workout order: by part, then by their order in the program.
+  // The exercises in workout order: by part, then by their order in the
+  // program. The exercises of a work method stand together at the method's place.
   const partOrder = new Map(program.parts.map((p, i) => [p.id, i]));
-  program.exercises.sort((a, b) => (partOrder.get(a.partId) ?? 0) - (partOrder.get(b.partId) ?? 0) || a.position - b.position);
+  const methodPosition = new Map(program.methods.map((m) => [m.id, m.position]));
+  const place = (e: (typeof program.exercises)[number]) => (e.methodId ? (methodPosition.get(e.methodId) ?? 0) : e.position);
+  program.exercises.sort(
+    (a, b) =>
+      (partOrder.get(a.partId) ?? 0) - (partOrder.get(b.partId) ?? 0) || place(a) - place(b) || a.position - b.position,
+  );
   return program;
 }
 
@@ -39,6 +46,11 @@ export async function getOwnedSession(sessionId: string, coachId: string) {
   });
   if (!session) notFound();
   return session;
+}
+
+/** The next free position in a program, after its exercises and work methods. */
+export function nextPosition(program: { exercises: { position: number }[]; methods: { position: number }[] }): number {
+  return Math.max(-1, ...program.exercises.map((e) => e.position), ...program.methods.map((m) => m.position)) + 1;
 }
 
 /** Limits on what a coach can type. */

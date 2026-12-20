@@ -6,8 +6,10 @@ import { requireUser } from "@/lib/auth";
 import { daysInMonthOn, fromYMD, isYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { EXERCISE_GROUPS, isBankName } from "@/lib/exerciseBank";
+import type { MethodKind } from "@prisma/client";
+import { methodLabel, parseTime, type MethodSettings } from "@/lib/methods";
 import { partTitle } from "@/lib/parts";
-import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES } from "@/lib/training";
+import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
 
 export type FormState = { error?: string; values?: Record<string, string> };
 
@@ -81,6 +83,10 @@ export async function addExercise(
   const program = await getOwnedProgram(programId, user.id);
   const part = program.parts.find((p) => p.id === partId);
   if (!part) return { error: "החלק לא נמצא." };
+  // An exercise of a work method: its sets are the method's rounds.
+  const methodId = text(formData, "methodId");
+  const method = methodId ? program.methods.find((m) => m.id === methodId && m.partId === part.id) : null;
+  if (methodId && !method) return { error: "שיטת העבודה לא נמצאה." };
   const name = text(formData, "name");
   const notes = text(formData, "notes");
   const group = text(formData, "group");
@@ -91,22 +97,34 @@ export async function addExercise(
   if (!name || name.length > MAX_NAME) return { error: "יש למלא שם תרגיל.", values };
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי.", values };
   // As in the first version: an empty or invalid number becomes 3 sets / 10 reps.
-  const targetSets = sets >= 1 && sets <= 50 ? sets : 3;
-  const targetReps = reps >= 1 && reps <= 1000 ? reps : 10;
+  // In a work method by time there are no reps (0).
+  const byTime = method?.kind === "TIME";
+  const targetSets = method ? method.rounds : sets >= 1 && sets <= 50 ? sets : 3;
+  const targetReps = byTime ? 0 : reps >= 1 && reps <= 1000 ? reps : 10;
   // "עד" is a range only when it is above "מ-" (the log offers every number between).
-  if (text(formData, "repsMax") && !(repsMax > targetReps && repsMax <= 1000)) {
+  if (!byTime && text(formData, "repsMax") && !(repsMax > targetReps && repsMax <= 1000)) {
     return { error: "בטווח חזרות, \"עד\" צריך להיות גדול מ-\"מ-\".", values };
   }
-  const targetRepsMax = repsMax > targetReps && repsMax <= 1000 ? repsMax : null;
+  const targetRepsMax = !byTime && repsMax > targetReps && repsMax <= 1000 ? repsMax : null;
   const isFirst = program.exercises.length === 0;
-  const position = isFirst ? 0 : Math.max(...program.exercises.map((e) => e.position)) + 1;
+  const position = nextPosition(program);
   // A name that is not in the bank is saved to this coach's bank, in the group they chose.
   const inBank = isBankName(name);
   const saveToBank = !inBank && EXERCISE_GROUPS.includes(group);
 
   await prisma.$transaction(async (tx) => {
     await tx.exercise.create({
-      data: { programId: program.id, partId: part.id, name, targetSets, targetReps, targetRepsMax, notes: notes || null, position },
+      data: {
+        programId: program.id,
+        partId: part.id,
+        methodId: method?.id ?? null,
+        name,
+        targetSets,
+        targetReps,
+        targetRepsMax,
+        notes: notes || null,
+        position,
+      },
     });
     if (saveToBank) {
       await tx.customExercise.upsert({
@@ -137,6 +155,81 @@ export async function deleteExercise(programId: string, exerciseId: string): Pro
   const program = await getOwnedProgram(programId, user.id);
   // Logged sets keep a copy of the name, so past workouts stay complete.
   await prisma.exercise.deleteMany({ where: { id: exerciseId, programId: program.id } });
+  revalidatePath(`/programs/${program.id}`);
+}
+
+// ---- Work methods ----
+
+const KINDS: MethodKind[] = ["TIME", "EMOM", "SUPERSET"];
+
+/**
+ * The settings of a work method from its form, or an error: rounds, and by the
+ * kind, work and rest (seconds), every how long (minutes:seconds), or rest.
+ */
+function methodSettings(kind: MethodKind, formData: FormData): MethodSettings | { error: string } {
+  const rounds = parseInt(text(formData, "rounds"), 10);
+  if (!(rounds >= 1 && rounds <= 50)) return { error: "יש למלא מספר סבבים (1 עד 50)." };
+  const seconds = (key: string) => {
+    const t = text(formData, key);
+    const n = Number(t);
+    return t && Number.isInteger(n) && n >= 0 && n <= 3600 ? n : null;
+  };
+  if (kind === "TIME") {
+    const workSeconds = seconds("work");
+    const restSeconds = text(formData, "rest") ? seconds("rest") : 0;
+    if (!workSeconds) return { error: "יש למלא שניות עבודה." };
+    if (restSeconds === null) return { error: "שניות המנוחה לא תקינות." };
+    return { kind, rounds, workSeconds, restSeconds, intervalSeconds: null };
+  }
+  if (kind === "EMOM") {
+    const intervalSeconds = parseTime(text(formData, "interval"));
+    if (!intervalSeconds || intervalSeconds > 3600) return { error: "יש למלא כל כמה זמן, למשל 1:30." };
+    return { kind, rounds, workSeconds: null, restSeconds: null, intervalSeconds };
+  }
+  const restSeconds = text(formData, "rest") ? seconds("rest") : null;
+  if (text(formData, "rest") && restSeconds === null) return { error: "שניות המנוחה לא תקינות." };
+  return { kind, rounds, workSeconds: null, restSeconds, intervalSeconds: null };
+}
+
+/** "הוסף שיטת עבודה": a new work method at the end of a part. */
+export async function addMethod(programId: string, partId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const part = program.parts.find((p) => p.id === partId);
+  if (!part) return { error: "החלק לא נמצא." };
+  const kind = text(formData, "kind") as MethodKind;
+  if (!KINDS.includes(kind)) return { error: "יש לבחור שיטת עבודה." };
+  const settings = methodSettings(kind, formData);
+  if ("error" in settings) return settings;
+  await prisma.workMethod.create({
+    data: { programId: program.id, partId: part.id, ...settings, position: nextPosition(program) },
+  });
+  revalidatePath(`/programs/${program.id}`);
+  return {};
+}
+
+/** Changes a work method's times and rounds (its kind stays). */
+export async function updateMethod(programId: string, methodId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const method = program.methods.find((m) => m.id === methodId);
+  if (!method) return { error: "שיטת העבודה לא נמצאה." };
+  const settings = methodSettings(method.kind, formData);
+  if ("error" in settings) return settings;
+  await prisma.$transaction([
+    prisma.workMethod.update({ where: { id: method.id }, data: settings }),
+    // Its exercises' sets follow the rounds.
+    prisma.exercise.updateMany({ where: { methodId: method.id }, data: { targetSets: settings.rounds } }),
+  ]);
+  revalidatePath(`/programs/${program.id}`);
+  return {};
+}
+
+/** Deletes a work method with its exercises. Logged workouts keep their copy. */
+export async function deleteMethod(programId: string, methodId: string): Promise<void> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  await prisma.workMethod.deleteMany({ where: { id: methodId, programId: program.id } });
   revalidatePath(`/programs/${program.id}`);
 }
 
@@ -185,7 +278,12 @@ export async function deleteSession(programId: string, sessionId: string): Promi
   revalidatePath(`/programs/${program.id}`);
 }
 
-export type LoggedExercise = { exerciseId: string; note: string; sets: { reps: number; weight: number }[] };
+export type LoggedExercise = {
+  exerciseId: string;
+  note: string;
+  // In a work method by time, seconds instead of reps.
+  sets: { reps: number; seconds?: number; weight: number }[];
+};
 
 /**
  * Saves a logged workout: a planned one (sessionId) or a new one.
@@ -207,6 +305,7 @@ export async function logWorkout(
   const byId = new Map(program.exercises.map((e) => [e.id, e]));
   // The part names are copied only when the program has more than one part.
   const partNames = new Map(program.parts.map((p, i) => [p.id, program.parts.length > 1 ? partTitle(p.name, i) : null]));
+  const methods = new Map(program.methods.map((m) => [m.id, m]));
   const sets: {
     exerciseId: string;
     exerciseName: string;
@@ -214,7 +313,10 @@ export async function logWorkout(
     partName: string | null;
     setNumber: number;
     reps: number;
+    seconds: number | null;
     weight: number;
+    methodId: string | null;
+    methodLabel: string | null;
   }[] = [];
   const exerciseNotes: { exerciseIndex: number; text: string }[] = [];
   let exerciseIndex = 0;
@@ -222,10 +324,23 @@ export async function logWorkout(
     const exercise = byId.get(logged.exerciseId);
     if (!exercise || logged.sets.length === 0) continue;
     const partName = partNames.get(exercise.partId) ?? null;
+    const method = exercise.methodId ? methods.get(exercise.methodId) : undefined;
+    const byTime = method?.kind === "TIME";
+    const whole = (n: number | undefined) => (Number.isFinite(n) ? Math.max(0, Math.min(10000, Math.round(n as number))) : 0);
     logged.sets.slice(0, 50).forEach((s, i) => {
-      const reps = Number.isFinite(s.reps) ? Math.max(0, Math.min(10000, Math.round(s.reps))) : 0;
       const weight = Number.isFinite(s.weight) ? Math.max(0, Math.min(10000, s.weight)) : 0;
-      sets.push({ exerciseId: exercise.id, exerciseName: exercise.name, exerciseIndex, partName, setNumber: i + 1, reps, weight });
+      sets.push({
+        exerciseId: exercise.id,
+        exerciseName: exercise.name,
+        exerciseIndex,
+        partName,
+        setNumber: i + 1,
+        reps: byTime ? 0 : whole(s.reps),
+        seconds: byTime ? whole(s.seconds) : null,
+        weight,
+        methodId: method?.id ?? null,
+        methodLabel: method ? methodLabel(method) : null,
+      });
     });
     const note = String(logged.note ?? "").trim().slice(0, MAX_NOTES);
     if (note) exerciseNotes.push({ exerciseIndex, text: note });

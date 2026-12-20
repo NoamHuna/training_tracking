@@ -14,11 +14,11 @@ datasource db {
 // A coach who can sign in. The first admin is added with "npm run make-admin";
 // admins add the other coaches on the users screen.
 model User {
-  id         String      @id @default(cuid())
-  email      String      @unique // always lower case
+  id         String           @id @default(cuid())
+  email      String           @unique // always lower case
   name       String
-  isAdmin    Boolean     @default(false)
-  createdAt  DateTime    @default(now())
+  isAdmin    Boolean          @default(false)
+  createdAt  DateTime         @default(now())
   sessions   Session[]
   loginCodes LoginCode[]
   trainees   Trainee[]
@@ -82,6 +82,7 @@ model Program {
   createdAt  DateTime         @default(now())
   parts      ProgramPart[]
   exercises  Exercise[]
+  methods    WorkMethod[]
   sessions   WorkoutSession[]
 
   @@index([traineeId])
@@ -90,19 +91,51 @@ model Program {
 // A part of a program's workout (every program has at least one). The parts
 // are shown with titles only when there is more than one.
 model ProgramPart {
-  id        String     @id @default(cuid())
+  id        String       @id @default(cuid())
   programId String
-  program   Program    @relation(fields: [programId], references: [id], onDelete: Cascade)
+  program   Program      @relation(fields: [programId], references: [id], onDelete: Cascade)
   // A name the coach typed; empty means "חלק ראשון", "חלק שני" and so on by order.
   name      String?
   position  Int // order in the program
-  createdAt DateTime   @default(now())
+  createdAt DateTime     @default(now())
   exercises Exercise[]
+  methods   WorkMethod[]
 
   @@index([programId])
 }
 
+// The kinds of work method: by time (work and rest in seconds), EMOM (a round
+// starts every set time) and superset (the exercises one after another, then rest).
+enum MethodKind {
+  TIME
+  EMOM
+  SUPERSET
+}
+
+// A work method in a program: exercises done together, in rounds. It is placed
+// among the exercises of its part by position. Deleting it deletes its exercises.
+model WorkMethod {
+  id              String      @id @default(cuid())
+  programId       String
+  program         Program     @relation(fields: [programId], references: [id], onDelete: Cascade)
+  partId          String
+  part            ProgramPart @relation(fields: [partId], references: [id], onDelete: Cascade)
+  kind            MethodKind
+  rounds          Int
+  workSeconds     Int? // TIME: work on each exercise
+  restSeconds     Int? // TIME: rest after each exercise; SUPERSET: rest after each round (may be empty)
+  intervalSeconds Int? // EMOM: a new round starts every this many seconds
+  position        Int // order in the program, shared with the exercises
+  createdAt       DateTime    @default(now())
+  exercises       Exercise[]
+
+  @@index([programId])
+  @@index([partId])
+}
+
 // An exercise in a program, with the planned sets and reps (a number or a range).
+// An exercise in a work method has sets = the method's rounds; in a TIME method
+// it has no reps (0).
 model Exercise {
   id            String      @id @default(cuid())
   programId     String
@@ -115,23 +148,26 @@ model Exercise {
   targetRepsMax Int? // the highest number of a range; empty for a single number
   notes         String?
   position      Int // order in the program
-  createdAt  DateTime @default(now())
-  setLogs    SetLog[]
+  methodId      String?
+  method        WorkMethod? @relation(fields: [methodId], references: [id], onDelete: Cascade)
+  createdAt     DateTime    @default(now())
+  setLogs       SetLog[]
 
   @@index([programId])
   @@index([partId])
+  @@index([methodId])
 }
 
 // A workout of a program: planned (isLogged false) or logged.
 model WorkoutSession {
-  id            String   @id @default(cuid())
+  id            String         @id @default(cuid())
   programId     String
-  program       Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
-  scheduledDate DateTime @db.Date // the planned day (the logged day for a workout that was not planned)
-  date          DateTime @db.Date // the day it was actually done
-  isLogged      Boolean  @default(false)
+  program       Program        @relation(fields: [programId], references: [id], onDelete: Cascade)
+  scheduledDate DateTime       @db.Date // the planned day (the logged day for a workout that was not planned)
+  date          DateTime       @db.Date // the day it was actually done
+  isLogged      Boolean        @default(false)
   notes         String?
-  createdAt     DateTime @default(now())
+  createdAt     DateTime       @default(now())
   sets          SetLog[]
   exerciseNotes ExerciseNote[]
 
@@ -151,9 +187,14 @@ model SetLog {
   // The part's name, copied like the exercise name. Empty when the program
   // had a single part.
   partName      String?
-  setNumber     Int
-  reps          Int
+  setNumber     Int // the set, or the round in a work method
+  reps          Int // 0 in a TIME method
+  seconds       Int? // TIME method: the seconds of work done
   weight        Float // kg, may be a decimal such as 12.5
+  // The work method, copied like the names: its id groups its exercises, and
+  // its label (such as "EMOM · כל 1:30 · 6 סבבים") is shown above them.
+  methodId      String?
+  methodLabel   String?
 
   @@index([sessionId])
   @@index([exerciseId])
