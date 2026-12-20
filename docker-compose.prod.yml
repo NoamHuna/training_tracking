@@ -32,11 +32,6 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/training
-      SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST in .env}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
-      MAIL_FROM: ${MAIL_FROM:-}
     # No ports: Caddy (below) receives the visitors and passes them on.
 
   # Receives everything from the internet (ports 80 and 443), gets and renews

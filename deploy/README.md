@@ -26,7 +26,7 @@ Settings and passwords are in `.env` on the server (from `deploy/server.env.exam
 6. `docker compose -f docker-compose.prod.yml up -d --build`
 7. First admin:
    ```bash
-   docker compose -f docker-compose.prod.yml exec app npm run make-admin -- you@example.com "Your Name"
+   docker compose -f docker-compose.prod.yml exec app npm run make-admin -- you@example.com "Your Name" "your-password"
    ```
 
 ## Every update (after merging a pull request)
