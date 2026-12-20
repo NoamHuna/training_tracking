@@ -26,12 +26,20 @@ export function AddExerciseForm({
   const [name, setName] = useState("");
   // The group question for a name that is not in the bank.
   const [group, setGroup] = useState<string | null>(null);
+  // Reps and the range end are kept here so the range end starts above the reps.
+  const [reps, setReps] = useState("10");
+  const [repsMax, setRepsMax] = useState("");
   const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
     const result = await addExercise(programId, partId, prev, formData);
     if (!result.error) {
       setOpen(false);
       setName("");
       setGroup(null);
+      setReps("10");
+      setRepsMax("");
+    } else {
+      setReps(result.values?.reps ?? "10");
+      setRepsMax(result.values?.repsMax ?? "");
     }
     return result;
   }, {});
@@ -87,11 +95,33 @@ export function AddExerciseForm({
         </label>
         <label className="block flex-1">
           <span className={label}>חזרות</span>
-          <input name="reps" type="number" inputMode="numeric" min={1} max={1000} defaultValue={values?.reps ?? 10} className={`${input} text-center`} />
+          <input
+            name="reps"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={1000}
+            value={reps}
+            onChange={(e) => {
+              setReps(e.target.value);
+              // A range end that is no longer above the reps is cleared.
+              if (repsMax && Number(repsMax) <= Number(e.target.value)) setRepsMax("");
+            }}
+            className={`${input} text-center`}
+          />
         </label>
         <label className="block flex-1">
           <span className={label}>עד (לטווח)</span>
-          <input name="repsMax" type="number" inputMode="numeric" min={2} max={1000} defaultValue={values?.repsMax} className={`${input} text-center`} />
+          <input
+            name="repsMax"
+            type="number"
+            inputMode="numeric"
+            min={repsMin(reps)}
+            max={1000}
+            value={repsMax}
+            onChange={(e) => setRepsMax(e.target.value)}
+            className={`${input} text-center`}
+          />
         </label>
       </div>
       <label className="block">
@@ -149,6 +179,12 @@ export function AddExerciseForm({
       )}
     </form>
   );
+}
+
+/** The smallest range end: one above the reps (2 when the reps are empty). */
+function repsMin(reps: string) {
+  const n = Number(reps);
+  return Number.isInteger(n) && n >= 1 ? n + 1 : 2;
 }
 
 /** The exercise bank over the page: grouped by muscle, with a search. */
