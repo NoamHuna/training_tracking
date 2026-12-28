@@ -47,7 +47,7 @@
 - x+x (`src/lib/pairs.ts`): משקל של שתי משקולות מוצג 10+10, וחזרות של כל צד בנפרד 8+8. מקלידים ושומרים מספר של צד אחד. נקבע לפי שם התרגיל (`pair` בבנק, או ניחוש לפי מילים בתרגיל שהמאמן הקליד), והמאמן יכול לשנות (`Exercise.pairWeight`/`pairReps`; ריק = לפי השם). מועתק לכל סט (`SetLog`), ואימונים שנרשמו לפני כן נשארו כמו שהוקלדו. נפח: צד אחד × 2 (8 חזרות עם 10+10 הן 160, וגם 8+8 עם 10+10).
 - תאריכי תוכנית (`Program.startDate`/`endDate`): בהתחלה כל החודש, ואפשר לשנות ("שינוי תאריכים"). ימים שנוספו מקבלים אימונים מתוכננים לפי הימים הקבועים; אימונים מתוכננים שמחוץ לתאריכים נמחקים, ואימון שנרשם אף פעם לא נמחק.
 - `docker-compose.yml`, `docker/` – סביבת הפיתוח.
-- השרת: `Dockerfile` (גרסת production, `docker/start.sh` מריץ migrations ואז `next start`) ו-`docker-compose.prod.yml`: מסד, אפליקציה, Caddy (https אוטומטי, `deploy/Caddyfile`) וגיבוי יומי (`deploy/backup.sh`, 14 קבצים אחרונים בתיקייה `backups/` בשרת). הגדרות וסיסמאות ב-`.env` בשרת (מ-`deploy/server.env.example`). הכנה חד-פעמית: `deploy/setup-server.sh`; עדכון אחרי מיזוג: `deploy/update.sh`; הכל ב-`deploy/README.md`.
+- השרת: `Dockerfile` (גרסת production, `docker/start.sh` מריץ migrations ואז `next start`) ו-`docker-compose.prod.yml`: מסד, אפליקציה, Caddy (https אוטומטי, `deploy/Caddyfile`) וגיבוי יומי (`deploy/backup.sh`, 14 קבצים אחרונים בתיקייה `backups/` בשרת, וגם לפני כל עדכון; עותק שני במק של נועם ב-`~/training-backups`, רץ לבד אחרי התקנה חד-פעמית: `deploy/setup-mac-backup.sh`). הגדרות וסיסמאות ב-`.env` בשרת (מ-`deploy/server.env.example`). הכנה חד-פעמית: `deploy/setup-server.sh`; עדכון אחרי מיזוג: `deploy/update.sh`; הכל ב-`deploy/README.md`.
 - אייקון ומסך הבית באייפון: `src/app/icon.png`, `src/app/apple-icon.png`, `src/app/manifest.ts`.
 
 ## השרת

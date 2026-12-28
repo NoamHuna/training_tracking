@@ -46,7 +46,15 @@ ls -lh backups/                                           # the backup files
 
 ## Backups
 
-Copy all backups to your Mac (run on the Mac):
+The files above are on the server itself, so the Mac keeps a second copy. Set it up once, on the Mac, in the project folder:
+
+```bash
+bash deploy/setup-mac-backup.sh ubuntu@<server-ip>
+```
+
+From then on the Mac copies new backups by itself every few hours while it is on, to `~/training-backups` (the 90 newest are kept), and shows a notification when none was copied for 3 days. Its log: `~/Library/Application Support/training-backups/log.txt`. To stop: `bash deploy/setup-mac-backup.sh --remove`.
+
+Copy all backups by hand (run on the Mac):
 
 ```bash
 scp "ubuntu@<server-ip>:training_tracking/backups/*.sql.gz" ~/Downloads/
