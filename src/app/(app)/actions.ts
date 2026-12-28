@@ -3,18 +3,20 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { daysInMonthOn, fromYMD, isYMD, toYMD } from "@/lib/dates";
+import { daysInRangeOn, fromYMD, isYMD, monthRange, parseDMY, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { EXERCISE_GROUPS, isBankName } from "@/lib/exerciseBank";
-import type { MethodKind } from "@prisma/client";
+import type { MethodKind, Prisma } from "@prisma/client";
 import { methodLabel, parseTime, type MethodSettings } from "@/lib/methods";
+import { exercisePair, pairByName } from "@/lib/pairs";
 import { partTitle } from "@/lib/parts";
 import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
 
 export type FormState = { error?: string; values?: Record<string, string> };
 
 function text(formData: FormData, key: string): string {
-  return String(formData.get(key) ?? "").trim();
+  // A line break in a form is sent as two characters; it is kept as one.
+  return String(formData.get(key) ?? "").replace(/\r\n/g, "\n").trim();
 }
 
 // ---- Trainees ----
@@ -49,11 +51,15 @@ export async function addProgram(traineeId: string, _prev: FormState, formData: 
   if (!Number.isInteger(month) || month < 1 || month > 12) return { error: "יש לבחור חודש.", values };
   if (!Number.isInteger(year) || year < 2000 || year > 2100) return { error: "השנה לא תקינה.", values };
   const weeklyDays = [...new Set(days)].filter((d) => Number.isInteger(d) && d >= 0 && d <= 5).sort();
+  const programMonth = `${year}-${String(month).padStart(2, "0")}`;
+  const { start, end } = monthRange(programMonth);
   await prisma.program.create({
     data: {
       traineeId: trainee.id,
       name,
-      month: `${year}-${String(month).padStart(2, "0")}`,
+      month: programMonth,
+      startDate: fromYMD(start),
+      endDate: fromYMD(end),
       weeklyDays,
       // Every program starts with one part.
       parts: { create: { position: 0 } },
@@ -69,6 +75,67 @@ export async function deleteProgram(programId: string): Promise<void> {
   const program = await getOwnedProgram(programId, user.id);
   await prisma.program.delete({ where: { id: program.id } });
   revalidatePath(`/trainees/${program.traineeId}`);
+}
+
+/** The longest program, in days (a bit over a year). */
+const MAX_PROGRAM_DAYS = 400;
+
+/**
+ * Changes a program's first and last day. Days that were added get planned
+ * workouts by the fixed training days; planned workouts outside the new dates
+ * are deleted. A logged workout is never deleted.
+ */
+export async function updateProgramDates(programId: string, _prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const start = parseDMY(text(formData, "start"));
+  const end = parseDMY(text(formData, "end"));
+  if (!start || !end || start < "2000" || end > "2101") return { error: "תאריך לא תקין. יש להזין DD/MM/YYYY." };
+  if (end < start) return { error: "תאריך הסיום צריך להיות אחרי תאריך ההתחלה." };
+  if ((fromYMD(end).getTime() - fromYMD(start).getTime()) / 86_400_000 > MAX_PROGRAM_DAYS) {
+    return { error: "תוכנית יכולה להימשך עד שנה." };
+  }
+  const oldStart = toYMD(program.startDate);
+  const oldEnd = toYMD(program.endDate);
+  // The month in the title stays as long as the program still touches it.
+  const month = monthRange(program.month);
+  const keepsMonth = start <= month.end && end >= month.start;
+  await prisma.$transaction(async (tx) => {
+    await tx.program.update({
+      where: { id: program.id },
+      data: { startDate: fromYMD(start), endDate: fromYMD(end), month: keepsMonth ? program.month : start.slice(0, 7) },
+    });
+    await tx.workoutSession.deleteMany({
+      where: {
+        programId: program.id,
+        isLogged: false,
+        OR: [{ scheduledDate: { lt: fromYMD(start) } }, { scheduledDate: { gt: fromYMD(end) } }],
+      },
+    });
+    // Without exercises there are no planned workouts yet; the first exercise creates them.
+    if (program.exercises.length > 0) {
+      // Only the added days: a planned workout the coach deleted does not come back.
+      await planWorkouts(
+        tx,
+        program.id,
+        daysInRangeOn(start, end, program.weeklyDays).filter((d) => d < oldStart || d > oldEnd),
+      );
+    }
+  });
+  revalidatePath(`/programs/${program.id}`);
+  revalidatePath(`/trainees/${program.traineeId}`);
+  return {};
+}
+
+/** Creates a planned workout on each of the days that has none yet. */
+async function planWorkouts(tx: Prisma.TransactionClient, programId: string, days: string[]): Promise<void> {
+  const existing = await tx.workoutSession.findMany({ where: { programId }, select: { scheduledDate: true } });
+  const taken = new Set(existing.map((s) => toYMD(s.scheduledDate)));
+  const dates = days.filter((d) => !taken.has(d));
+  if (dates.length === 0) return;
+  await tx.workoutSession.createMany({
+    data: dates.map((d) => ({ programId, scheduledDate: fromYMD(d), date: fromYMD(d), isLogged: false })),
+  });
 }
 
 // ---- Exercises ----
@@ -122,6 +189,7 @@ export async function addExercise(
         targetSets,
         targetReps,
         targetRepsMax,
+        ...pairChoice(name, { weight: text(formData, "pairWeight"), reps: text(formData, "pairReps") }),
         notes: notes || null,
         position,
       },
@@ -134,20 +202,36 @@ export async function addExercise(
       });
     }
     // With fixed training days, the first exercise creates a planned workout
-    // for each of those days in the program's month.
-    if (isFirst && program.weeklyDays.length > 0) {
-      const existing = await tx.workoutSession.findMany({ where: { programId: program.id }, select: { scheduledDate: true } });
-      const taken = new Set(existing.map((s) => toYMD(s.scheduledDate)));
-      const dates = daysInMonthOn(program.month, program.weeklyDays).filter((d) => !taken.has(d));
-      if (dates.length > 0) {
-        await tx.workoutSession.createMany({
-          data: dates.map((d) => ({ programId: program.id, scheduledDate: fromYMD(d), date: fromYMD(d), isLogged: false })),
-        });
-      }
+    // for each of those days between the program's dates.
+    if (isFirst) {
+      await planWorkouts(tx, program.id, daysInRangeOn(toYMD(program.startDate), toYMD(program.endDate), program.weeklyDays));
     }
   });
   revalidatePath(`/programs/${program.id}`);
   return {};
+}
+
+/**
+ * What the coach chose to show as x+x ("1" or "0"), to save with an exercise.
+ * Empty when it is what the exercise's name already says.
+ */
+function pairChoice(name: string, chosen: { weight: string; reps: string }) {
+  const byName = pairByName(name);
+  const choice = (value: string, auto: boolean) => ((value !== "1" && value !== "0") || (value === "1") === auto ? null : value === "1");
+  return { pairWeight: choice(chosen.weight, byName.weight), pairReps: choice(chosen.reps, byName.reps) };
+}
+
+/** Turns x+x on or off in the weight and the reps of an exercise in the program. Logged workouts do not change. */
+export async function setExercisePair(programId: string, exerciseId: string, pair: { weight: boolean; reps: boolean }): Promise<void> {
+  const user = await requireUser();
+  const program = await getOwnedProgram(programId, user.id);
+  const exercise = program.exercises.find((e) => e.id === exerciseId);
+  if (!exercise) return;
+  await prisma.exercise.updateMany({
+    where: { id: exercise.id },
+    data: pairChoice(exercise.name, { weight: pair.weight ? "1" : "0", reps: pair.reps ? "1" : "0" }),
+  });
+  revalidatePath(`/programs/${program.id}`);
 }
 
 export async function deleteExercise(programId: string, exerciseId: string): Promise<void> {
@@ -279,25 +363,43 @@ export async function deleteSession(programId: string, sessionId: string): Promi
 }
 
 export type LoggedExercise = {
-  exerciseId: string;
+  // An exercise of the program, or, when a saved workout is edited, one that is
+  // already logged in it (by its place there; it may no longer be in the program).
+  exerciseId: string | null;
+  loggedIndex: number | null;
   note: string;
   // In a work method by time, seconds instead of reps.
   sets: { reps: number; seconds?: number; weight: number }[];
 };
 
+/** What is copied to every set of an exercise in a logged workout. */
+type SetCopy = {
+  exerciseId: string | null;
+  exerciseName: string;
+  partName: string | null;
+  methodId: string | null;
+  methodLabel: string | null;
+  pairWeight: boolean;
+  pairReps: boolean;
+};
+
 /**
- * Saves a logged workout: a planned one (sessionId) or a new one.
- * The exercise names are taken from the program, not from the browser.
+ * Saves a logged workout: a planned one (sessionId), a new one, or an edit of
+ * a saved one (editing). The exercise names are taken from the program or from
+ * the saved workout, not from the browser.
  */
 export async function logWorkout(
   programId: string,
   sessionId: string | null,
-  input: { date: string; notes: string; exercises: LoggedExercise[] },
+  input: { date: string; notes: string; exercises: LoggedExercise[]; editing: boolean },
 ): Promise<{ error?: string }> {
   const user = await requireUser();
   const program = await getOwnedProgram(programId, user.id);
-  const planned = sessionId ? await getOwnedSession(sessionId, user.id) : null;
-  if (planned && planned.programId !== program.id) return { error: "האימון לא נמצא." };
+  const saved = sessionId ? await getOwnedSession(sessionId, user.id) : null;
+  if (saved && saved.programId !== program.id) return { error: "האימון לא נמצא." };
+  const editing = saved !== null && saved.isLogged;
+  // An old page of a planned workout that was saved since then.
+  if (editing && !input.editing) return { error: "האימון הזה כבר נשמר. אפשר לערוך אותו בדף האימון." };
   if (!isYMD(input.date)) return { error: "התאריך לא תקין. יש להזין DD/MM/YYYY." };
   const notes = input.notes.trim();
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי." };
@@ -306,51 +408,67 @@ export async function logWorkout(
   // The part names are copied only when the program has more than one part.
   const partNames = new Map(program.parts.map((p, i) => [p.id, program.parts.length > 1 ? partTitle(p.name, i) : null]));
   const methods = new Map(program.methods.map((m) => [m.id, m]));
-  const sets: {
-    exerciseId: string;
-    exerciseName: string;
-    exerciseIndex: number;
-    partName: string | null;
-    setNumber: number;
-    reps: number;
-    seconds: number | null;
-    weight: number;
-    methodId: string | null;
-    methodLabel: string | null;
-  }[] = [];
+  /** The copy to save, and whether the exercise is by time. Null when there is no such exercise. */
+  const copyOf = (logged: LoggedExercise): { copy: SetCopy; byTime: boolean } | null => {
+    if (typeof logged.loggedIndex === "number") {
+      // Already logged: everything it was saved with stays.
+      const sets = editing ? saved.sets.filter((s) => s.exerciseIndex === logged.loggedIndex) : [];
+      if (sets.length === 0) return null;
+      const { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps } = sets[0];
+      return {
+        copy: { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps },
+        byTime: sets.some((s) => s.seconds !== null),
+      };
+    }
+    const exercise = logged.exerciseId ? byId.get(logged.exerciseId) : undefined;
+    if (!exercise) return null;
+    const method = exercise.methodId ? methods.get(exercise.methodId) : undefined;
+    const byTime = method?.kind === "TIME";
+    const pair = exercisePair(exercise);
+    return {
+      copy: {
+        exerciseId: exercise.id,
+        exerciseName: exercise.name,
+        partName: partNames.get(exercise.partId) ?? null,
+        methodId: method?.id ?? null,
+        methodLabel: method ? methodLabel(method) : null,
+        pairWeight: pair.weight,
+        pairReps: pair.reps && !byTime,
+      },
+      byTime,
+    };
+  };
+  const sets: (SetCopy & { exerciseIndex: number; setNumber: number; reps: number; seconds: number | null; weight: number })[] = [];
   const exerciseNotes: { exerciseIndex: number; text: string }[] = [];
   let exerciseIndex = 0;
   for (const logged of input.exercises) {
-    const exercise = byId.get(logged.exerciseId);
-    if (!exercise || logged.sets.length === 0) continue;
-    const partName = partNames.get(exercise.partId) ?? null;
-    const method = exercise.methodId ? methods.get(exercise.methodId) : undefined;
-    const byTime = method?.kind === "TIME";
+    const found = copyOf(logged);
+    if (!found || logged.sets.length === 0) continue;
+    const { copy, byTime } = found;
     const whole = (n: number | undefined) => (Number.isFinite(n) ? Math.max(0, Math.min(10000, Math.round(n as number))) : 0);
     logged.sets.slice(0, 50).forEach((s, i) => {
       const weight = Number.isFinite(s.weight) ? Math.max(0, Math.min(10000, s.weight)) : 0;
       sets.push({
-        exerciseId: exercise.id,
-        exerciseName: exercise.name,
+        ...copy,
         exerciseIndex,
-        partName,
         setNumber: i + 1,
         reps: byTime ? 0 : whole(s.reps),
         seconds: byTime ? whole(s.seconds) : null,
         weight,
-        methodId: method?.id ?? null,
-        methodLabel: method ? methodLabel(method) : null,
       });
     });
     const note = String(logged.note ?? "").trim().slice(0, MAX_NOTES);
     if (note) exerciseNotes.push({ exerciseIndex, text: note });
     exerciseIndex++;
   }
+  // An exercise deleted from the program while the page was open is skipped
+  // above. When nothing is left, a saved workout must not be emptied.
+  if (sets.length === 0) return { error: "לא נרשם אף סט." };
 
   const date = fromYMD(input.date);
   await prisma.$transaction(async (tx) => {
-    const session = planned
-      ? await tx.workoutSession.update({ where: { id: planned.id }, data: { date, isLogged: true, notes: notes || null } })
+    const session = saved
+      ? await tx.workoutSession.update({ where: { id: saved.id }, data: { date, isLogged: true, notes: notes || null } })
       : await tx.workoutSession.create({
           data: { programId: program.id, scheduledDate: date, date, isLogged: true, notes: notes || null },
         });
@@ -360,6 +478,10 @@ export async function logWorkout(
     await tx.exerciseNote.createMany({ data: exerciseNotes.map((n) => ({ ...n, sessionId: session.id })) });
   });
   revalidatePath(`/programs/${program.id}`);
+  if (editing) {
+    revalidatePath(`/workouts/${saved.id}`);
+    redirect(`/workouts/${saved.id}`);
+  }
   redirect(`/programs/${program.id}?tab=workouts`);
 }
 

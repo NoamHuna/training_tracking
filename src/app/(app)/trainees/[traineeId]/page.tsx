@@ -3,8 +3,9 @@ import { ConfirmRemove } from "@/components/ConfirmRemove";
 import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { BarChart, LineChart } from "@/components/charts";
-import { DAYS, formatDMY, formatMonth, fromYMD, todayYMD, toYMD } from "@/lib/dates";
+import { customDates, DAYS, formatDMY, formatMonth, fromYMD, todayYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { pairText } from "@/lib/pairs";
 import {
   bestSet,
   getTraineeHistory,
@@ -31,14 +32,21 @@ const CHART_WORKOUTS = 12;
 const NEW_RECORD_DAYS = 7;
 
 const UNITS: Record<Measure, string> = { weight: 'ק"ג', reps: "חזרות", seconds: "שניות" };
+/** The unit under a chart: in x+x the numbers are of one side. */
+const unitText = (best: Best, measure: Measure) =>
+  measure === "weight" && best.pairWeight
+    ? 'ק"ג בכל יד'
+    : measure === "reps" && best.pairReps
+      ? "חזרות בכל צד"
+      : UNITS[measure];
 const value = (best: Best, measure: Measure) =>
   measure === "weight" ? best.weight : measure === "reps" ? best.reps : best.seconds;
 
 /** A record in words, such as "50 ק"ג × 5". */
 function recordText(best: Best, measure: Measure): string {
-  if (measure === "weight") return `${num(best.weight)} ק"ג × ${best.reps}`;
-  if (measure === "reps") return `${best.reps} חזרות`;
-  return best.weight > 0 ? `${best.seconds} שניות · ${num(best.weight)} ק"ג` : `${best.seconds} שניות`;
+  if (measure === "weight") return `${pairText(best.weight, best.pairWeight)} ק"ג × ${pairText(best.reps, best.pairReps)}`;
+  if (measure === "reps") return `${pairText(best.reps, best.pairReps)} חזרות`;
+  return best.weight > 0 ? `${best.seconds} שניות · ${pairText(best.weight, best.pairWeight)} ק"ג` : `${best.seconds} שניות`;
 }
 
 type Tab = "programs" | "progress" | "records";
@@ -123,6 +131,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                     <span className="min-w-0">
                       <span className="block truncate font-medium text-gray-900">{p.name}</span>
                       <span className="block text-sm text-gray-500">{p._count.exercises} תרגילים</span>
+                      {customDates(p) && <span className="block text-sm text-gray-500">{customDates(p)}</span>}
                       {p.weeklyDays.length > 0 && (
                         <span className="block text-sm text-blue-700">{p.weeklyDays.map((d) => DAYS[d]).join(", ")}</span>
                       )}
@@ -153,7 +162,8 @@ function Progress({ traineeId, history, chosen }: { traineeId: string; history: 
   const all = history.get(name)!.workouts;
   const workouts = all.slice(-CHART_WORKOUTS);
   const measure = measureOf(all);
-  const unit = UNITS[measure];
+  // By the latest workout, since x+x can be turned on or off along the way.
+  const unit = unitText(bestSet(all.at(-1)!.sets, measure), measure);
   const points = workouts.map((w) => {
     const v = value(bestSet(w.sets, measure), measure);
     return { label: shortDate(w.date), value: v, title: `${formatDMY(w.date)}: ${num(v)} ${unit}` };
@@ -194,7 +204,7 @@ function Progress({ traineeId, history, chosen }: { traineeId: string; history: 
       </Card>
       {measure === "weight" && (
         <Card title="נפח כולל בכל אימון">
-          <p className="-mt-2 mb-2 text-sm text-gray-500">חזרות × משקל, בק&quot;ג</p>
+          <p className="-mt-2 mb-2 text-sm text-gray-500">חזרות × משקל, בק&quot;ג{workouts.some((w) => w.sets.some((s) => s.pairWeight || s.pairReps)) && ", שני הצדדים יחד"}</p>
           <BarChart
             points={workouts.map((w) => {
               const v = volumeOf(w.sets);

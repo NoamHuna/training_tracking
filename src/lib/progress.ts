@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { EXERCISE_BANK } from "@/lib/exerciseBank";
 import { toYMD } from "@/lib/dates";
+import { setVolume } from "@/lib/pairs";
 
 // Progress of a trainee, worked out from the sets already logged: the history
 // of each exercise, its best set in each workout, personal records, and the
@@ -17,7 +18,9 @@ export function exerciseKey(name: string): string {
   return englishByHebrew.get(trimmed) ?? trimmed;
 }
 
-export type LoggedSet = { reps: number; seconds: number | null; weight: number };
+// In x+x (pairWeight, pairReps) the numbers are of one side, and so are the
+// best sets, the records and the changes.
+export type LoggedSet = { reps: number; seconds: number | null; weight: number; pairWeight: boolean; pairReps: boolean };
 
 /** One workout of one exercise. */
 export type ExerciseWorkout = {
@@ -41,12 +44,19 @@ export function measureOf(workouts: ExerciseWorkout[]): Measure {
 }
 
 /** The best set of a workout: the heaviest, and the most reps at that weight. */
-export type Best = { weight: number; reps: number; seconds: number };
+export type Best = { weight: number; reps: number; seconds: number; pairWeight: boolean; pairReps: boolean };
 
 export function bestSet(sets: LoggedSet[], measure: Measure): Best {
-  let best: Best = { weight: 0, reps: 0, seconds: 0 };
+  // Starts from the first set, so x+x is kept also when nothing is above 0.
+  let best: Best = {
+    weight: 0,
+    reps: 0,
+    seconds: 0,
+    pairWeight: sets[0]?.pairWeight ?? false,
+    pairReps: sets[0]?.pairReps ?? false,
+  };
   for (const s of sets) {
-    const set = { weight: s.weight, reps: s.reps, seconds: s.seconds ?? 0 };
+    const set = { ...s, seconds: s.seconds ?? 0 };
     if (compareBest(set, best, measure) > 0) best = set;
   }
   return best;
@@ -59,9 +69,9 @@ export function compareBest(a: Best, b: Best, measure: Measure): number {
   return a.weight - b.weight || a.reps - b.reps;
 }
 
-/** The total of reps × weight. */
-export function volumeOf(sets: LoggedSet[]): number {
-  return sets.reduce((sum, s) => sum + s.reps * s.weight, 0);
+/** The total volume: reps × weight, both sides counted in x+x. */
+export function volumeOf(sets: Omit<LoggedSet, "seconds">[]): number {
+  return sets.reduce((sum, s) => sum + setVolume(s), 0);
 }
 
 /**
@@ -78,7 +88,7 @@ export async function getTraineeHistory(traineeId: string) {
       date: true,
       sets: {
         orderBy: [{ exerciseIndex: "asc" }, { setNumber: "asc" }],
-        select: { exerciseName: true, reps: true, seconds: true, weight: true },
+        select: { exerciseName: true, reps: true, seconds: true, weight: true, pairWeight: true, pairReps: true },
       },
     },
   });
@@ -97,7 +107,13 @@ export async function getTraineeHistory(traineeId: string) {
         workout = { sessionId: session.id, date, sets: [] };
         entry.workouts.push(workout);
       }
-      workout.sets.push({ reps: set.reps, seconds: set.seconds, weight: set.weight });
+      workout.sets.push({
+        reps: set.reps,
+        seconds: set.seconds,
+        weight: set.weight,
+        pairWeight: set.pairWeight,
+        pairReps: set.pairReps,
+      });
     }
   }
   return history;
@@ -144,10 +160,10 @@ export function changeFromLast(previous: Best, current: Best, measure: Measure):
     text = `${signed(diff)} שניות`;
   } else if (measure === "weight" && current.weight !== previous.weight) {
     diff = current.weight - previous.weight;
-    text = `${signed(diff)} ק"ג`;
+    text = `${signed(diff)} ק"ג${current.pairWeight ? " לכל יד" : ""}`;
   } else if (measure !== "seconds" && current.reps !== previous.reps) {
     diff = current.reps - previous.reps;
-    text = reps(diff);
+    text = `${reps(diff)}${current.pairReps ? " לכל צד" : ""}`;
   }
   if (diff === 0) return { text: "כמו בפעם הקודמת", better: 0 };
   return { text: `${text} מהפעם הקודמת`, better: Math.sign(diff) };
