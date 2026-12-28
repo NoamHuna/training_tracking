@@ -4,7 +4,7 @@ import { secondaryButton } from "@/components/forms";
 import { Card, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, toYMD } from "@/lib/dates";
-import { pairText, setVolume } from "@/lib/pairs";
+import { loggedSeconds, pairText, setVolume } from "@/lib/counting";
 import { bestSet, changeFromLast, exerciseKey, getTraineeHistory, isNewRecord, measureOf, volumeOf } from "@/lib/progress";
 import { getOwnedSession } from "@/lib/training";
 
@@ -101,8 +101,10 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
           const first = group[0];
           const i = exercises.indexOf(first);
           const body = (ex: LoggedExercise) => {
-            // In a work method by time, seconds were logged instead of reps.
-            const byTime = ex.sets.some((s) => s.seconds !== null);
+            // Seconds instead of reps: a work method by time, or an exercise counted in seconds.
+            const byTime = ex.sets.some((s) => loggedSeconds(s) !== null);
+            // Without any weight there is no weight and no volume to show.
+            const weighted = ex.sets.some((s) => s.weight > 0);
             const p = progress(ex.name);
             return (
               <>
@@ -123,22 +125,22 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
                     <tr className="text-gray-500">
                       <th className="py-1 font-medium">{ex.methodId ? "סבב" : "סט"}</th>
                       <th className="py-1 font-medium">{byTime ? "שניות" : "חזרות"}</th>
-                      <th className="py-1 font-medium">משקל (ק&quot;ג)</th>
-                      {!byTime && <th className="py-1 font-medium">נפח</th>}
+                      {weighted && <th className="py-1 font-medium">משקל (ק&quot;ג)</th>}
+                      {weighted && !byTime && <th className="py-1 font-medium">נפח</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {ex.sets.map((s) => (
                       <tr key={s.id} className="odd:bg-gray-50">
                         <td className="py-1.5 font-bold text-blue-700">{s.setNumber}</td>
-                        <td className="py-1.5">{byTime ? s.seconds : pairText(s.reps, s.pairReps)}</td>
-                        <td className="py-1.5">{pairText(s.weight, s.pairWeight)}</td>
-                        {!byTime && <td className="py-1.5 font-medium">{num(setVolume(s))}</td>}
+                        <td className="py-1.5">{pairText(loggedSeconds(s) ?? s.reps, s.pairReps)}</td>
+                        {weighted && <td className="py-1.5">{pairText(s.weight, s.pairWeight)}</td>}
+                        {weighted && !byTime && <td className="py-1.5 font-medium">{num(setVolume(s))}</td>}
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volumeOf(ex.sets))} ק&quot;ג</p>}
+                {weighted && !byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volumeOf(ex.sets))} ק&quot;ג</p>}
                 {notes.has(ex.index) && (
                   <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>
                 )}

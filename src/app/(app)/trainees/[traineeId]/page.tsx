@@ -5,7 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { BarChart, LineChart } from "@/components/charts";
 import { customDates, DAYS, formatDMY, formatMonth, fromYMD, todayYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { pairText } from "@/lib/pairs";
+import { pairText } from "@/lib/counting";
 import {
   bestSet,
   getTraineeHistory,
@@ -36,8 +36,8 @@ const UNITS: Record<Measure, string> = { weight: 'ק"ג', reps: "חזרות", se
 const unitText = (best: Best, measure: Measure) =>
   measure === "weight" && best.pairWeight
     ? 'ק"ג בכל יד'
-    : measure === "reps" && best.pairReps
-      ? "חזרות בכל צד"
+    : measure !== "weight" && best.pairReps
+      ? `${UNITS[measure]} בכל צד`
       : UNITS[measure];
 const value = (best: Best, measure: Measure) =>
   measure === "weight" ? best.weight : measure === "reps" ? best.reps : best.seconds;
@@ -46,7 +46,8 @@ const value = (best: Best, measure: Measure) =>
 function recordText(best: Best, measure: Measure): string {
   if (measure === "weight") return `${pairText(best.weight, best.pairWeight)} ק"ג × ${pairText(best.reps, best.pairReps)}`;
   if (measure === "reps") return `${pairText(best.reps, best.pairReps)} חזרות`;
-  return best.weight > 0 ? `${best.seconds} שניות · ${pairText(best.weight, best.pairWeight)} ק"ג` : `${best.seconds} שניות`;
+  const seconds = `${pairText(best.seconds, best.pairReps)} שניות`;
+  return best.weight > 0 ? `${seconds} · ${pairText(best.weight, best.pairWeight)} ק"ג` : seconds;
 }
 
 type Tab = "programs" | "progress" | "records";

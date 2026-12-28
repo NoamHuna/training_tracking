@@ -6,13 +6,13 @@ import { requireUser } from "@/lib/auth";
 import { customDates, formatDMY, formatMonth, todayYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { methodIcon, methodLabel } from "@/lib/methods";
-import { exercisePair } from "@/lib/pairs";
-import { partTitle, repsText } from "@/lib/parts";
+import { exerciseCounting } from "@/lib/counting";
+import { amountText, partTitle } from "@/lib/parts";
 import { getOwnedProgram } from "@/lib/training";
 import { addPart, deleteExercise, deleteMethod, deletePart, deleteSession } from "../../actions";
 import { AddExerciseForm } from "./AddExerciseForm";
+import { CountingButton } from "./CountingButton";
 import { AddMethodForm, EditMethod } from "./MethodForms";
-import { PairButton } from "./PairButton";
 import { PartTitle } from "./PartTitle";
 import { ProgramDates } from "./ProgramDates";
 
@@ -30,7 +30,7 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
   const customExercises = await prisma.customExercise.findMany({
     where: { coachId: user.id },
     orderBy: { name: "asc" },
-    select: { group: true, name: true },
+    select: { group: true, name: true, count: true, pairWeight: true, pairReps: true },
   });
   // By the day shown: the day a workout was done, or the day it is planned for.
   const shownDay = (s: (typeof sessions)[number]) => toYMD(s.isLogged ? s.date : s.scheduledDate);
@@ -97,7 +97,7 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
             // The exercises are numbered across the part, methods included.
             const numbers = new Map(items.flatMap((i) => i.exercises).map((e, i) => [e.id, i + 1]));
             const exerciseRow = (e: (typeof exercises)[number], withChips: boolean) => {
-              const pair = exercisePair(e);
+              const counting = exerciseCounting(e);
               return (
                 <li key={e.id} className="flex items-start gap-3 py-3">
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
@@ -111,10 +111,10 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
                       )}
                       {withChips && (
                         <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">
-                          {repsText(e.targetReps, e.targetRepsMax, pair.reps)}
+                          {amountText(e.targetReps, e.targetRepsMax, counting)}
                         </span>
                       )}
-                      <PairButton programId={program.id} exerciseId={e.id} pair={pair} withReps={withChips} />
+                      <CountingButton programId={program.id} exerciseId={e.id} counting={counting} byTime={!withChips} />
                     </div>
                     {e.notes && <p className="mt-1 whitespace-pre-line text-sm text-gray-500">{e.notes}</p>}
                   </div>

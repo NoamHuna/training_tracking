@@ -130,6 +130,15 @@ model WorkMethod {
   @@index([partId])
 }
 
+// How an exercise is counted: weight and reps, reps alone (body weight),
+// seconds alone (a hold, such as a plank), or weight and seconds (a carry).
+enum CountKind {
+  WEIGHT_REPS
+  REPS
+  SECONDS
+  WEIGHT_SECONDS
+}
+
 // An exercise in a program, with the planned sets and reps (a number or a range).
 // An exercise in a work method has sets = the method's rounds; in a TIME method
 // it has no reps (0).
@@ -141,10 +150,12 @@ model Exercise {
   part          ProgramPart @relation(fields: [partId], references: [id], onDelete: Cascade)
   name          String
   targetSets    Int
-  targetReps    Int // the reps, or the lowest number of a range
+  targetReps    Int // the reps (or seconds, by count), or the lowest number of a range
   targetRepsMax Int? // the highest number of a range; empty for a single number
-  // Shown as x+x: the weight (two dumbbells, 10+10) and the reps (each side
-  // works separately, 8+8). Empty: decided by the exercise's name (src/lib/pairs.ts).
+  // How it is counted, and what is shown as x+x: the weight (two dumbbells,
+  // 10+10) and the reps or seconds (each side works separately, 8+8). Empty:
+  // decided by the exercise's name (src/lib/counting.ts).
+  count         CountKind?
   pairWeight    Boolean?
   pairReps      Boolean?
   notes         String?
@@ -189,8 +200,8 @@ model SetLog {
   // had a single part.
   partName      String?
   setNumber     Int // the set, or the round in a work method
-  reps          Int // 0 in a TIME method
-  seconds       Int? // TIME method: the seconds of work done
+  reps          Int // 0 when seconds are counted
+  seconds       Int? // the seconds done: in a TIME method, or an exercise counted in seconds
   weight        Float // kg, may be a decimal such as 12.5
   // Logged as x+x, copied from the exercise. The numbers are of one side: a
   // weight of 10 is 10+10, and 8 reps are 8+8.
@@ -219,12 +230,16 @@ model ExerciseNote {
 // An exercise a coach typed that is not in the exercise bank. It is added to
 // that coach's bank (only they see it), in the muscle group they chose.
 model CustomExercise {
-  id        String   @id @default(cuid())
-  coachId   String
-  coach     User     @relation(fields: [coachId], references: [id], onDelete: Cascade)
-  group     String
-  name      String
-  createdAt DateTime @default(now())
+  id         String     @id @default(cuid())
+  coachId    String
+  coach      User       @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  group      String
+  name       String
+  // How it is counted, when the coach changed it; as in Exercise.
+  count      CountKind?
+  pairWeight Boolean?
+  pairReps   Boolean?
+  createdAt  DateTime   @default(now())
 
   @@unique([coachId, name])
 }

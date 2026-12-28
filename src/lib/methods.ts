@@ -50,3 +50,8 @@ export function methodLabel(m: MethodSettings): string {
 export function methodIcon(kind: MethodKind): string {
   return METHOD_KINDS.find((k) => k.kind === kind)?.icon ?? "";
 }
+
+/** Whether a logged work method was by time, from the title copied to the workout. */
+export function isTimeLabel(label: string | null): boolean {
+  return label !== null && label.startsWith(`${METHOD_KINDS[0].title} ·`);
+}

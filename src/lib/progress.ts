@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { EXERCISE_BANK } from "@/lib/exerciseBank";
 import { toYMD } from "@/lib/dates";
-import { setVolume } from "@/lib/pairs";
+import { loggedSeconds, setVolume } from "@/lib/counting";
 
 // Progress of a trainee, worked out from the sets already logged: the history
 // of each exercise, its best set in each workout, personal records, and the
@@ -32,7 +32,7 @@ export type ExerciseWorkout = {
 /**
  * What an exercise is measured by: the weight (with the reps at that weight),
  * the reps alone (body weight, never a weight above 0), or the seconds (a work
- * method by time).
+ * method by time, or an exercise counted in seconds).
  */
 export type Measure = "weight" | "reps" | "seconds";
 
@@ -107,9 +107,10 @@ export async function getTraineeHistory(traineeId: string) {
         workout = { sessionId: session.id, date, sets: [] };
         entry.workouts.push(workout);
       }
+      const seconds = loggedSeconds(set);
       workout.sets.push({
-        reps: set.reps,
-        seconds: set.seconds,
+        reps: seconds === null ? set.reps : 0,
+        seconds,
         weight: set.weight,
         pairWeight: set.pairWeight,
         pairReps: set.pairReps,
@@ -157,7 +158,7 @@ export function changeFromLast(previous: Best, current: Best, measure: Measure):
   let text = "";
   if (measure === "seconds" && current.seconds !== previous.seconds) {
     diff = current.seconds - previous.seconds;
-    text = `${signed(diff)} שניות`;
+    text = `${signed(diff)} שניות${current.pairReps ? " לכל צד" : ""}`;
   } else if (measure === "weight" && current.weight !== previous.weight) {
     diff = current.weight - previous.weight;
     text = `${signed(diff)} ק"ג${current.pairWeight ? " לכל יד" : ""}`;
