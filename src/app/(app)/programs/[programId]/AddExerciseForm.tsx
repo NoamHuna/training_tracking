@@ -4,11 +4,11 @@ import type { MethodKind } from "@prisma/client";
 import { useActionState, useMemo, useState } from "react";
 import { input, label, primaryButton, secondaryButton } from "@/components/forms";
 import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup, isBankName, matchesSearch, MIN_SEARCH } from "@/lib/exerciseBank";
-import { countingByName, countingText, exerciseCounting, inSeconds, type Counting, type SavedCounting } from "@/lib/counting";
+import { countingText, exerciseCounting, inSeconds, type Countings } from "@/lib/counting";
 import { addExercise, type FormState } from "../../actions";
-import { CountingChoice } from "./CountingButton";
+import { HoldToEdit } from "./HoldToEdit";
 
-export type CustomExercise = { group: string; name: string } & SavedCounting;
+export type CustomExercise = { group: string; name: string };
 
 /**
  * "הוסף תרגיל": a name from the exercise bank or a new name, sets, reps (a
@@ -18,7 +18,7 @@ export type CustomExercise = { group: string; name: string } & SavedCounting;
  * picks its group (a guess is already chosen).
  *
  * How it is counted (reps, seconds, weight, x+x) comes with the exercise and is
- * only shown, with a button to change it.
+ * only shown. A long press, here or in the bank, changes it.
  *
  * In a work method ("+ תרגיל לשיטה") there are no sets (the rounds decide),
  * and in a method by time no reps either.
@@ -27,11 +27,13 @@ export function AddExerciseForm({
   programId,
   partId,
   customExercises,
+  countings,
   method,
 }: {
   programId: string;
   partId: string;
   customExercises: CustomExercise[];
+  countings: Countings;
   method?: { id: string; kind: MethodKind };
 }) {
   const [open, setOpen] = useState(false);
@@ -45,20 +47,14 @@ export function AddExerciseForm({
   // above the reps. Null: the usual number, 10 reps or 30 seconds.
   const [typedReps, setReps] = useState<string | null>(null);
   const [repsMax, setRepsMax] = useState("");
-  // How it is counted is decided by the exercise. "שינוי" lets the coach change it.
-  const [chosen, setChosen] = useState<Counting | null>(null);
-  const [choosing, setChoosing] = useState(false);
-  const custom = customExercises.find((e) => e.name === name.trim());
-  const counting = chosen ?? (custom ? exerciseCounting(custom) : countingByName(name));
+  // How it is counted is decided by the exercise.
+  const counting = exerciseCounting(name, countings);
   const byTime = method?.kind === "TIME";
   const unit = inSeconds(counting.count) ? "שניות" : "חזרות";
   const reps = typedReps ?? (inSeconds(counting.count) ? "30" : "10");
-  // Another name starts again from what that exercise says.
   const changeName = (n: string) => {
     setName(n);
     setGroup(null);
-    setChosen(null);
-    setChoosing(false);
   };
   const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
     const result = await addExercise(programId, partId, prev, formData);
@@ -148,22 +144,9 @@ export function AddExerciseForm({
         </div>
       </div>
       {name.trim() !== "" && (
-        <div className="space-y-2">
-          <p className="text-sm text-gray-600">
-            סופרים: <span className="font-medium text-gray-900">{countingText(counting, byTime)}</span>{" "}
-            <button type="button" aria-expanded={choosing} onClick={() => setChoosing(!choosing)} className="ps-2 font-medium text-blue-700">
-              {choosing ? "סגירה" : "שינוי"}
-            </button>
-          </p>
-          {choosing && <CountingChoice counting={counting} byTime={byTime} onChange={setChosen} />}
-          {chosen && (
-            <>
-              <input type="hidden" name="count" value={chosen.count} />
-              <input type="hidden" name="pairWeight" value={chosen.pairWeight ? "1" : "0"} />
-              <input type="hidden" name="pairReps" value={chosen.pairReps ? "1" : "0"} />
-            </>
-          )}
-        </div>
+        <HoldToEdit name={name} counting={counting}>
+          <p className="py-1 text-sm text-gray-500">{countingText(counting, byTime)}</p>
+        </HoldToEdit>
       )}
       {!byTime && (
         <div className="flex gap-3">
@@ -250,6 +233,7 @@ export function AddExerciseForm({
       {bankOpen && (
         <ExerciseBank
           customExercises={customExercises}
+          countings={countings}
           onPick={(picked) => {
             changeName(picked);
             setBankOpen(false);
@@ -288,10 +272,12 @@ function repsMin(reps: string) {
 /** The exercise bank over the page: grouped by muscle, with a search. */
 function ExerciseBank({
   customExercises,
+  countings,
   onPick,
   onClose,
 }: {
   customExercises: CustomExercise[];
+  countings: Countings;
   onPick: (name: string) => void;
   onClose: () => void;
 }) {
@@ -344,9 +330,11 @@ function ExerciseBank({
               <ul className="divide-y divide-gray-100">
                 {g.exercises.map((e) => (
                   <li key={e}>
-                    <button type="button" onClick={() => onPick(e)} className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50">
-                      {e}
-                    </button>
+                    <HoldToEdit name={e} counting={exerciseCounting(e, countings)}>
+                      <button type="button" onClick={() => onPick(e)} className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50">
+                        {e}
+                      </button>
+                    </HoldToEdit>
                   </li>
                 ))}
               </ul>

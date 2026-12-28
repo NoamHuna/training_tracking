@@ -222,6 +222,16 @@ export function isBankName(name: string): boolean {
   return EXERCISE_BANK.some((g) => g.exercises.some((e) => e.name === name));
 }
 
+// Exercises from before the bank moved to English names have the old Hebrew
+// names. They are matched to the English name, so they are the same exercise.
+const englishByHebrew = new Map(EXERCISE_BANK.flatMap((g) => g.exercises.map((e) => [e.he, e.name] as const)));
+
+/** The name an exercise is known by: its English name when it has the old Hebrew one. */
+export function exerciseKey(name: string): string {
+  const trimmed = name.trim();
+  return englishByHebrew.get(trimmed) ?? trimmed;
+}
+
 /** The shortest search text that shows suggestions. */
 export const MIN_SEARCH = 2;
 

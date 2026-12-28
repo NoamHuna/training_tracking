@@ -3,10 +3,11 @@ import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, todayYMD, toYMD } from "@/lib/dates";
 import { isTimeLabel, methodIcon, methodLabel } from "@/lib/methods";
-import { exerciseCounting, inSeconds, loggedSeconds, withWeight } from "@/lib/counting";
+import { exerciseCounting, inSeconds, loggedAmount, withWeight } from "@/lib/counting";
 import { partTitle } from "@/lib/parts";
-import { exerciseKey, getTraineeHistory } from "@/lib/progress";
-import { getOwnedProgram, getOwnedSession } from "@/lib/training";
+import { exerciseKey } from "@/lib/exerciseBank";
+import { getTraineeHistory } from "@/lib/progress";
+import { getCountings, getOwnedProgram, getOwnedSession } from "@/lib/training";
 import { LogWorkoutForm, type FormExercise } from "./LogWorkoutForm";
 
 // Logging a workout: a planned one (?session=...) or a new one ("+ אימון").
@@ -23,7 +24,8 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
 
   // "Last time": the latest workout of each exercise, shown in gray in its
   // fields. When editing, the latest one before the edited workout.
-  const history = await getTraineeHistory(program.traineeId);
+  const countings = await getCountings(user.id);
+  const history = await getTraineeHistory(program.traineeId, countings);
   const lastOf = (name: string) => {
     const workouts = history.get(exerciseKey(name))?.workouts ?? [];
     if (!saved) return workouts.at(-1) ?? null;
@@ -37,7 +39,7 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
     // A work method: its title, and in a method by time the planned seconds.
     const m = e.methodId ? program.methods.find((x) => x.id === e.methodId) : undefined;
     const last = lastOf(e.name);
-    const counting = exerciseCounting(e);
+    const counting = exerciseCounting(e.name, countings);
     const checked = m?.kind === "TIME";
     const unit = inSeconds(counting.count) && !checked ? "seconds" : "reps";
     return {
@@ -48,8 +50,11 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
       method: m ? { id: m.id, label: `${methodIcon(m.kind)} ${methodLabel(m)}` } : null,
       seconds: checked ? (m.workSeconds ?? 0) : null,
       unit,
-      // A weight that was used last time is still asked for.
-      weighted: withWeight(counting.count) || (last?.sets.some((s) => s.weight > 0) ?? false),
+      counting,
+      // A weight that was used last time is still asked for, unless the coach
+      // decided that this exercise has none.
+      weighted:
+        withWeight(counting.count) || (!countings.has(exerciseKey(e.name)) && (last?.sets.some((s) => s.weight > 0) ?? false)),
       pair: { weight: counting.pairWeight, reps: counting.pairReps },
       sets: e.targetSets,
       reps: e.targetReps,
@@ -69,11 +74,12 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
     for (const index of new Set(saved.sets.map((s) => s.exerciseIndex))) {
       const sets = saved.sets.filter((s) => s.exerciseIndex === index);
       const first = sets[0];
+      const counting = exerciseCounting(first.exerciseName, countings);
       const now = planned.find((e) => e.exerciseId === first.exerciseId);
-      const inSecs = sets.some((s) => loggedSeconds(s) !== null);
+      const inSecs = sets.some((s) => loggedAmount(s, counting).seconds !== null);
       // Rounds with ✓ in a work method by time; otherwise the seconds are typed.
       const checked = inSecs && first.methodId !== null && isTimeLabel(first.methodLabel);
-      const amount = (s: (typeof sets)[number]) => loggedSeconds(s) ?? s.reps;
+      const amount = (s: (typeof sets)[number]) => s.seconds ?? s.reps;
       exercises.push({
         exerciseId: first.exerciseId,
         loggedIndex: index,
@@ -82,7 +88,8 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
         method: first.methodId ? { id: first.methodId, label: first.methodLabel ?? "" } : null,
         seconds: checked ? (now?.seconds ?? first.seconds ?? 0) : null,
         unit: inSecs && !checked ? "seconds" : "reps",
-        weighted: (now?.weighted ?? true) || sets.some((s) => s.weight > 0),
+        counting,
+        weighted: (now?.weighted ?? withWeight(counting.count)) || sets.some((s) => s.weight > 0),
         pair: { weight: first.pairWeight, reps: first.pairReps },
         sets: sets.length,
         reps: now?.reps ?? amount(first),

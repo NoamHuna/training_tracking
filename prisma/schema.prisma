@@ -28,6 +28,7 @@ model User {
   sessions     Session[]
   trainees     Trainee[]
   exercises    CustomExercise[]
+  countings    ExerciseCounting[]
 }
 
 // A signed-in device. The browser keeps a random token in a cookie; only its
@@ -152,12 +153,6 @@ model Exercise {
   targetSets    Int
   targetReps    Int // the reps (or seconds, by count), or the lowest number of a range
   targetRepsMax Int? // the highest number of a range; empty for a single number
-  // How it is counted, and what is shown as x+x: the weight (two dumbbells,
-  // 10+10) and the reps or seconds (each side works separately, 8+8). Empty:
-  // decided by the exercise's name (src/lib/counting.ts).
-  count         CountKind?
-  pairWeight    Boolean?
-  pairReps      Boolean?
   notes         String?
   position      Int // order in the program
   methodId      String?
@@ -230,16 +225,30 @@ model ExerciseNote {
 // An exercise a coach typed that is not in the exercise bank. It is added to
 // that coach's bank (only they see it), in the muscle group they chose.
 model CustomExercise {
+  id        String   @id @default(cuid())
+  coachId   String
+  coach     User     @relation(fields: [coachId], references: [id], onDelete: Cascade)
+  group     String
+  name      String
+  createdAt DateTime @default(now())
+
+  @@unique([coachId, name])
+}
+
+// How a coach decided to count an exercise (a long press on it), from the bank
+// or their own: the kind, and what is shown as x+x, the weight (two dumbbells,
+// 10+10) and the reps or seconds (each side works separately, 8+8). It holds
+// for the exercise in all their programs. An exercise without a row, or an
+// empty field, goes by the exercise's name (src/lib/counting.ts).
+model ExerciseCounting {
   id         String     @id @default(cuid())
   coachId    String
   coach      User       @relation(fields: [coachId], references: [id], onDelete: Cascade)
-  group      String
   name       String
-  // How it is counted, when the coach changed it; as in Exercise.
   count      CountKind?
   pairWeight Boolean?
   pairReps   Boolean?
-  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
 
   @@unique([coachId, name])
 }

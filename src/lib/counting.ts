@@ -2,13 +2,15 @@
 // reps, reps alone (burpees), seconds (a plank), or weight and seconds. And
 // what is written as x+x: two dumbbells of 10 kg are 10+10, and 8 reps on each
 // side are 8+8. The coach types one number, and only that number is saved.
+// A long press on an exercise changes how it is counted, for good (ExerciseCounting).
 import type { CountKind } from "@prisma/client";
-import { EXERCISE_BANK } from "@/lib/exerciseBank";
+import { EXERCISE_BANK, exerciseKey } from "@/lib/exerciseBank";
+import { isTimeLabel } from "@/lib/methods";
 
 export type Counting = { count: CountKind; pairWeight: boolean; pairReps: boolean };
 
-/** The same, as saved: empty is what the exercise's name says. */
-export type SavedCounting = { count: CountKind | null; pairWeight: boolean | null; pairReps: boolean | null };
+/** What the coach decided for exercises (by exerciseKey), instead of what their name says. */
+export type Countings = ReadonlyMap<string, Counting>;
 
 export const COUNT_KINDS: { kind: CountKind; title: string }[] = [
   { kind: "WEIGHT_REPS", title: "חזרות ומשקל" },
@@ -71,30 +73,23 @@ function guessPair(text: string): { pairWeight: boolean; pairReps: boolean } {
   return { pairWeight: two && !oneWeight, pairReps: eachSide };
 }
 
-/** How an exercise of a program is counted: what the coach chose, or else by its name. */
-export function exerciseCounting(e: { name: string } & SavedCounting): Counting {
-  const byName = countingByName(e.name);
-  const count = e.count ?? byName.count;
-  return { count, pairWeight: withWeight(count) && (e.pairWeight ?? byName.pairWeight), pairReps: e.pairReps ?? byName.pairReps };
-}
-
-/** What to save for a choice: only what is different from what the name says. */
-export function savedCounting(name: string, chosen: Counting): SavedCounting {
-  const byName = countingByName(name);
-  return {
-    count: chosen.count === byName.count ? null : chosen.count,
-    pairWeight: chosen.pairWeight === byName.pairWeight ? null : chosen.pairWeight,
-    pairReps: chosen.pairReps === byName.pairReps ? null : chosen.pairReps,
-  };
+/** How an exercise is counted: as the coach decided for it, or else by its name. */
+export function exerciseCounting(name: string, countings: Countings): Counting {
+  return countings.get(exerciseKey(name)) ?? countingByName(name);
 }
 
 /**
- * The seconds of a logged set, or null when reps were counted. Exercises such
- * as a plank were once logged in "reps"; that number is read as seconds.
+ * The reps or the seconds of a logged set (the other is 0 or null). They go by
+ * how the exercise is counted now: a plank that was logged in "reps" is read as
+ * seconds. In a work method by time it is always seconds.
  */
-export function loggedSeconds(s: { exerciseName: string; reps: number; seconds: number | null }): number | null {
-  if (s.seconds !== null) return s.seconds;
-  return inSeconds(countingByName(s.exerciseName).count) ? s.reps : null;
+export function loggedAmount(
+  s: { reps: number; seconds: number | null; methodLabel: string | null },
+  counting: Counting,
+): { reps: number; seconds: number | null } {
+  const amount = s.seconds ?? s.reps;
+  const seconds = inSeconds(counting.count) || (s.seconds !== null && isTimeLabel(s.methodLabel));
+  return seconds ? { reps: 0, seconds: amount } : { reps: amount, seconds: null };
 }
 
 /** In words, such as "חזרות ומשקל x+x" or "שניות · כל צד בנפרד". In a method by time only the weight is said. */

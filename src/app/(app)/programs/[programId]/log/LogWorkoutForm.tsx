@@ -4,8 +4,9 @@ import { useLayoutEffect, useRef, useState, useTransition } from "react";
 import { TrashIcon } from "@/components/ConfirmRemove";
 import { input, primaryButton, secondaryButton } from "@/components/forms";
 import { formatDMY, maskDMY, parseDMY } from "@/lib/dates";
-import { pairText } from "@/lib/counting";
+import { pairText, type Counting } from "@/lib/counting";
 import { logWorkout } from "../../../actions";
+import { HoldToEdit } from "../HoldToEdit";
 
 // reps is the amount the coach types: reps, or seconds in an exercise counted
 // in seconds. seconds is only for the rounds with ✓ in a method by time.
@@ -27,6 +28,8 @@ export type FormExercise = {
   method: { id: string; label: string } | null;
   // In a method by time, the planned seconds of a round (marked with ✓).
   seconds: number | null;
+  // How the exercise is counted; a long press on its name changes it.
+  counting: Counting;
   // What the coach types in each set, and whether there is a weight to type.
   unit: "reps" | "seconds";
   weighted: boolean;
@@ -176,7 +179,13 @@ export function LogWorkoutForm({
   initialNotes: string;
   exercises: FormExercise[];
 }) {
-  const [rows, setRows] = useState<ExerciseRows[]>(() => exercises.map(rowsFor));
+  const [typedRows, setRows] = useState<ExerciseRows[]>(() => exercises.map(rowsFor));
+  // What was typed stays when the coach changes how an exercise is counted
+  // here; only the unit, the weight field and x+x follow the change.
+  const rows = typedRows.map((r) => {
+    const now = exercises.find((e) => e.exerciseId === r.exercise.exerciseId && e.loggedIndex === r.exercise.loggedIndex);
+    return now ? { ...r, exercise: { ...r.exercise, counting: now.counting, unit: now.unit, weighted: now.weighted, pair: now.pair } } : r;
+  });
   const [date, setDate] = useState(initialDate);
   const [editingDate, setEditingDate] = useState(false);
   const [dateInput, setDateInput] = useState("");
@@ -249,7 +258,7 @@ export function LogWorkoutForm({
     const present = rows.map((r, ex) => ({ ...r, ex })).filter((r) => !r.left);
     // A weight was typed, but the reps are still a gray range.
     const missing = present.flatMap((r) =>
-      r.exercise.seconds !== null ? [] : r.sets.flatMap((s, set) => (s.weight && !resolved(s).reps ? [{ r, set }] : [])),
+      r.exercise.seconds !== null ? [] : r.sets.flatMap((s, set) => (r.exercise.weighted && s.weight && !resolved(s).reps ? [{ r, set }] : [])),
     );
     if (missing.length > 0) {
       const { r, set } = missing[0];
@@ -284,7 +293,7 @@ export function LogWorkoutForm({
           sets: d.sets.map((s) => ({
             reps: parseInt(s.reps, 10) || 0,
             seconds: parseInt(d.exercise.unit === "seconds" ? s.reps : s.seconds, 10) || 0,
-            weight: parseFloat(s.weight) || 0,
+            weight: (d.exercise.weighted && parseFloat(s.weight)) || 0,
           })),
         })),
       });
@@ -323,7 +332,9 @@ export function LogWorkoutForm({
     return (
       <section key={ex} className={frame}>
         <div className="flex items-start gap-3">
-          <h2 className="min-w-0 flex-1 font-semibold text-gray-900">{e.name}</h2>
+          <HoldToEdit name={e.name} counting={e.counting} className="min-w-0 flex-1">
+            <h2 className="font-semibold text-gray-900">{e.name}</h2>
+          </HoldToEdit>
           <button
             type="button"
             onClick={() => setLeft(ex, true)}

@@ -1,6 +1,8 @@
 import "server-only";
 import { notFound } from "next/navigation";
+import { countingByName, withWeight, type Countings } from "@/lib/counting";
 import { prisma } from "@/lib/db";
+import { exerciseKey } from "@/lib/exerciseBank";
 
 // Every read and change of trainees, programs and workouts goes through these
 // lookups: they find the item only when it belongs to the signed-in coach.
@@ -46,6 +48,21 @@ export async function getOwnedSession(sessionId: string, coachId: string) {
   });
   if (!session) notFound();
   return session;
+}
+
+/** How the coach decided to count exercises (a long press on an exercise). */
+export async function getCountings(coachId: string): Promise<Countings> {
+  const saved = await prisma.exerciseCounting.findMany({ where: { coachId }, orderBy: { updatedAt: "asc" } });
+  return new Map(
+    saved.map((s) => {
+      const byName = countingByName(s.name);
+      const count = s.count ?? byName.count;
+      return [
+        exerciseKey(s.name),
+        { count, pairWeight: withWeight(count) && (s.pairWeight ?? byName.pairWeight), pairReps: s.pairReps ?? byName.pairReps },
+      ];
+    }),
+  );
 }
 
 /** The next free position in a program, after its exercises and work methods. */

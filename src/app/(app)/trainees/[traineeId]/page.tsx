@@ -17,7 +17,7 @@ import {
   type Measure,
   type TraineeHistory,
 } from "@/lib/progress";
-import { getOwnedTrainee } from "@/lib/training";
+import { getCountings, getOwnedTrainee } from "@/lib/training";
 import { deleteProgram } from "../../actions";
 import { AddProgramForm } from "./AddProgramForm";
 import { ExercisePicker } from "./ExercisePicker";
@@ -86,7 +86,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   );
 
   if (tab !== "programs") {
-    const history = await getTraineeHistory(trainee.id);
+    const history = await getTraineeHistory(trainee.id, await getCountings(user.id));
     return (
       <>
         <PageHeader title={trainee.name} back={{ href: "/", label: "המתאמנים שלי" }} />

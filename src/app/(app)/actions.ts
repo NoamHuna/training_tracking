@@ -5,20 +5,12 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { daysInRangeOn, fromYMD, isYMD, monthRange, parseDMY, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { EXERCISE_GROUPS, isBankName } from "@/lib/exerciseBank";
+import { EXERCISE_GROUPS, exerciseKey, isBankName } from "@/lib/exerciseBank";
 import type { MethodKind, Prisma } from "@prisma/client";
 import { methodLabel, parseTime, type MethodSettings } from "@/lib/methods";
-import {
-  COUNT_KINDS,
-  exerciseCounting,
-  inSeconds,
-  loggedSeconds,
-  savedCounting,
-  type Counting,
-  type SavedCounting,
-} from "@/lib/counting";
+import { COUNT_KINDS, exerciseCounting, inSeconds, loggedAmount, type Counting } from "@/lib/counting";
 import { partTitle } from "@/lib/parts";
-import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
+import { getCountings, getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
 
 export type FormState = { error?: string; values?: Record<string, string> };
 
@@ -175,18 +167,7 @@ export async function addExercise(
   // In a work method by time there are no reps (0).
   const byTime = method?.kind === "TIME";
   const targetSets = method ? method.rounds : sets >= 1 && sets <= 50 ? sets : 3;
-  // How it is counted: what the coach changed in the form, or what the
-  // exercise says (for their own exercise, as they last changed it).
-  const chosen = chosenCounting({
-    count: text(formData, "count"),
-    pairWeight: text(formData, "pairWeight") === "1",
-    pairReps: text(formData, "pairReps") === "1",
-  });
-  const custom = await prisma.customExercise.findUnique({ where: { coachId_name: { coachId: user.id, name } } });
-  const counting: SavedCounting = chosen
-    ? savedCounting(name, chosen)
-    : { count: custom?.count ?? null, pairWeight: custom?.pairWeight ?? null, pairReps: custom?.pairReps ?? null };
-  const usual = inSeconds(exerciseCounting({ name, ...counting }).count) ? 30 : 10;
+  const usual = inSeconds(exerciseCounting(name, await getCountings(user.id)).count) ? 30 : 10;
   const targetReps = byTime ? 0 : reps >= 1 && reps <= 1000 ? reps : usual;
   // "עד" is a range only when it is above "מ-" (the log offers every number between).
   if (!byTime && text(formData, "repsMax") && !(repsMax > targetReps && repsMax <= 1000)) {
@@ -209,7 +190,6 @@ export async function addExercise(
         targetSets,
         targetReps,
         targetRepsMax,
-        ...counting,
         notes: notes || null,
         position,
       },
@@ -217,11 +197,9 @@ export async function addExercise(
     if (saveToBank) {
       await tx.customExercise.upsert({
         where: { coachId_name: { coachId: user.id, name } },
-        create: { coachId: user.id, name, group, ...counting },
-        update: { group, ...counting },
+        create: { coachId: user.id, name, group },
+        update: { group },
       });
-    } else if (chosen && custom) {
-      await tx.customExercise.update({ where: { id: custom.id }, data: counting });
     }
     // With fixed training days, the first exercise creates a planned workout
     // for each of those days between the program's dates.
@@ -233,28 +211,22 @@ export async function addExercise(
   return {};
 }
 
-/** What the browser sent as the way to count an exercise, or null when it is not one. */
-function chosenCounting(value: { count: string; pairWeight: boolean; pairReps: boolean }): Counting | null {
-  const kind = COUNT_KINDS.find((k) => k.kind === value.count)?.kind;
-  return kind ? { count: kind, pairWeight: value.pairWeight === true, pairReps: value.pairReps === true } : null;
-}
-
 /**
- * Changes how an exercise in the program is counted. For the coach's own
- * exercise it is remembered in their bank too. Logged workouts do not change.
+ * Changes how an exercise is counted, for good: in every program of the coach,
+ * in the next time it is added, and in the workouts that were logged.
  */
-export async function setExerciseCounting(programId: string, exerciseId: string, counting: Counting): Promise<void> {
+export async function setExerciseCounting(exerciseName: string, counting: Counting): Promise<void> {
   const user = await requireUser();
-  const program = await getOwnedProgram(programId, user.id);
-  const exercise = program.exercises.find((e) => e.id === exerciseId);
-  const chosen = chosenCounting(counting);
-  if (!exercise || !chosen) return;
-  const data = savedCounting(exercise.name, chosen);
-  await prisma.$transaction([
-    prisma.exercise.updateMany({ where: { id: exercise.id }, data }),
-    prisma.customExercise.updateMany({ where: { coachId: user.id, name: exercise.name }, data }),
-  ]);
-  revalidatePath(`/programs/${program.id}`);
+  const name = exerciseKey(String(exerciseName));
+  const count = COUNT_KINDS.find((k) => k.kind === counting.count)?.kind;
+  if (!name || name.length > MAX_NAME || !count) return;
+  const data = { count, pairWeight: counting.pairWeight === true, pairReps: counting.pairReps === true };
+  await prisma.exerciseCounting.upsert({
+    where: { coachId_name: { coachId: user.id, name } },
+    create: { coachId: user.id, name, ...data },
+    update: data,
+  });
+  revalidatePath("/", "layout");
 }
 
 export async function deleteExercise(programId: string, exerciseId: string): Promise<void> {
@@ -427,6 +399,7 @@ export async function logWorkout(
   const notes = input.notes.trim();
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי." };
 
+  const countings = await getCountings(user.id);
   const byId = new Map(program.exercises.map((e) => [e.id, e]));
   // The part names are copied only when the program has more than one part.
   const partNames = new Map(program.parts.map((p, i) => [p.id, program.parts.length > 1 ? partTitle(p.name, i) : null]));
@@ -440,14 +413,14 @@ export async function logWorkout(
       const { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps } = sets[0];
       return {
         copy: { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps },
-        seconds: sets.some((s) => loggedSeconds(s) !== null),
+        seconds: sets.some((s) => loggedAmount(s, exerciseCounting(exerciseName, countings)).seconds !== null),
       };
     }
     const exercise = logged.exerciseId ? byId.get(logged.exerciseId) : undefined;
     if (!exercise) return null;
     const method = exercise.methodId ? methods.get(exercise.methodId) : undefined;
     const byTime = method?.kind === "TIME";
-    const counting = exerciseCounting(exercise);
+    const counting = exerciseCounting(exercise.name, countings);
     return {
       copy: {
         exerciseId: exercise.id,
