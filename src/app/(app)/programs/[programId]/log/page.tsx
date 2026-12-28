@@ -2,11 +2,12 @@ import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, todayYMD, toYMD } from "@/lib/dates";
-import { methodIcon, methodLabel } from "@/lib/methods";
-import { exercisePair } from "@/lib/pairs";
+import { isTimeLabel, methodIcon, methodLabel } from "@/lib/methods";
+import { exerciseCounting, inSeconds, loggedAmount, withWeight } from "@/lib/counting";
 import { partTitle } from "@/lib/parts";
-import { exerciseKey, getTraineeHistory } from "@/lib/progress";
-import { getOwnedProgram, getOwnedSession } from "@/lib/training";
+import { exerciseKey } from "@/lib/exerciseBank";
+import { getTraineeHistory } from "@/lib/progress";
+import { getCountings, getOwnedProgram, getOwnedSession } from "@/lib/training";
 import { LogWorkoutForm, type FormExercise } from "./LogWorkoutForm";
 
 // Logging a workout: a planned one (?session=...) or a new one ("+ אימון").
@@ -23,7 +24,8 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
 
   // "Last time": the latest workout of each exercise, shown in gray in its
   // fields. When editing, the latest one before the edited workout.
-  const history = await getTraineeHistory(program.traineeId);
+  const countings = await getCountings(user.id);
+  const history = await getTraineeHistory(program.traineeId, countings);
   const lastOf = (name: string) => {
     const workouts = history.get(exerciseKey(name))?.workouts ?? [];
     if (!saved) return workouts.at(-1) ?? null;
@@ -37,18 +39,27 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
     // A work method: its title, and in a method by time the planned seconds.
     const m = e.methodId ? program.methods.find((x) => x.id === e.methodId) : undefined;
     const last = lastOf(e.name);
+    const counting = exerciseCounting(e.name, countings);
+    const checked = m?.kind === "TIME";
+    const unit = inSeconds(counting.count) && !checked ? "seconds" : "reps";
     return {
       exerciseId: e.id,
       loggedIndex: null,
       name: e.name,
       part,
       method: m ? { id: m.id, label: `${methodIcon(m.kind)} ${methodLabel(m)}` } : null,
-      seconds: m?.kind === "TIME" ? (m.workSeconds ?? 0) : null,
-      pair: exercisePair(e),
+      seconds: checked ? (m.workSeconds ?? 0) : null,
+      unit,
+      counting,
+      // A weight that was used last time is still asked for, unless the coach
+      // decided that this exercise has none.
+      weighted:
+        withWeight(counting.count) || (!countings.has(exerciseKey(e.name)) && (last?.sets.some((s) => s.weight > 0) ?? false)),
+      pair: { weight: counting.pairWeight, reps: counting.pairReps },
       sets: e.targetSets,
       reps: e.targetReps,
       repsMax: e.targetRepsMax,
-      last: last && { date: last.date, sets: last.sets },
+      last: last && { date: last.date, sets: last.sets.map((s) => ({ ...s, amount: (unit === "seconds" ? s.seconds : s.reps) ?? 0 })) },
       logged: null,
       // Not in the workout that is edited; the coach can add it.
       left: saved !== null,
@@ -63,21 +74,28 @@ export default async function LogWorkoutPage({ params, searchParams }: PageProps
     for (const index of new Set(saved.sets.map((s) => s.exerciseIndex))) {
       const sets = saved.sets.filter((s) => s.exerciseIndex === index);
       const first = sets[0];
+      const counting = exerciseCounting(first.exerciseName, countings);
       const now = planned.find((e) => e.exerciseId === first.exerciseId);
-      const byTime = sets.some((s) => s.seconds !== null);
+      const inSecs = sets.some((s) => loggedAmount(s, counting).seconds !== null);
+      // Rounds with ✓ in a work method by time; otherwise the seconds are typed.
+      const checked = inSecs && first.methodId !== null && isTimeLabel(first.methodLabel);
+      const amount = (s: (typeof sets)[number]) => s.seconds ?? s.reps;
       exercises.push({
         exerciseId: first.exerciseId,
         loggedIndex: index,
         name: first.exerciseName,
         part: first.partName,
         method: first.methodId ? { id: first.methodId, label: first.methodLabel ?? "" } : null,
-        seconds: byTime ? (now?.seconds ?? first.seconds ?? 0) : null,
+        seconds: checked ? (now?.seconds ?? first.seconds ?? 0) : null,
+        unit: inSecs && !checked ? "seconds" : "reps",
+        counting,
+        weighted: (now?.weighted ?? withWeight(counting.count)) || sets.some((s) => s.weight > 0),
         pair: { weight: first.pairWeight, reps: first.pairReps },
         sets: sets.length,
-        reps: now?.reps ?? first.reps,
+        reps: now?.reps ?? amount(first),
         repsMax: now?.repsMax ?? null,
         last: null,
-        logged: { note: notes.get(index) ?? "", sets: sets.map((s) => ({ reps: s.reps, seconds: s.seconds, weight: s.weight })) },
+        logged: { note: notes.get(index) ?? "", sets: sets.map((s) => ({ amount: amount(s), seconds: s.seconds, weight: s.weight })) },
         left: false,
       });
     }

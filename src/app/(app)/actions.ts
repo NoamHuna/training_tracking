@@ -5,12 +5,12 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { daysInRangeOn, fromYMD, isYMD, monthRange, parseDMY, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { EXERCISE_GROUPS, isBankName } from "@/lib/exerciseBank";
+import { EXERCISE_GROUPS, exerciseKey, isBankName } from "@/lib/exerciseBank";
 import type { MethodKind, Prisma } from "@prisma/client";
 import { methodLabel, parseTime, type MethodSettings } from "@/lib/methods";
-import { exercisePair, pairByName } from "@/lib/pairs";
+import { COUNT_KINDS, exerciseCounting, inSeconds, loggedAmount, type Counting } from "@/lib/counting";
 import { partTitle } from "@/lib/parts";
-import { getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
+import { getCountings, getOwnedProgram, getOwnedSession, getOwnedTrainee, MAX_NAME, MAX_NOTES, nextPosition } from "@/lib/training";
 
 export type FormState = { error?: string; values?: Record<string, string> };
 
@@ -163,14 +163,15 @@ export async function addExercise(
   const values = { name, notes, sets: text(formData, "sets"), reps: text(formData, "reps"), repsMax: text(formData, "repsMax") };
   if (!name || name.length > MAX_NAME) return { error: "יש למלא שם תרגיל.", values };
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי.", values };
-  // As in the first version: an empty or invalid number becomes 3 sets / 10 reps.
+  // As in the first version: an empty or invalid number becomes 3 sets / 10 reps (or 30 seconds).
   // In a work method by time there are no reps (0).
   const byTime = method?.kind === "TIME";
   const targetSets = method ? method.rounds : sets >= 1 && sets <= 50 ? sets : 3;
-  const targetReps = byTime ? 0 : reps >= 1 && reps <= 1000 ? reps : 10;
+  const usual = inSeconds(exerciseCounting(name, await getCountings(user.id)).count) ? 30 : 10;
+  const targetReps = byTime ? 0 : reps >= 1 && reps <= 1000 ? reps : usual;
   // "עד" is a range only when it is above "מ-" (the log offers every number between).
   if (!byTime && text(formData, "repsMax") && !(repsMax > targetReps && repsMax <= 1000)) {
-    return { error: "בטווח חזרות, \"עד\" צריך להיות גדול מ-\"מ-\".", values };
+    return { error: "בטווח, \"עד\" צריך להיות גדול מ-\"מ-\".", values };
   }
   const targetRepsMax = !byTime && repsMax > targetReps && repsMax <= 1000 ? repsMax : null;
   const isFirst = program.exercises.length === 0;
@@ -189,7 +190,6 @@ export async function addExercise(
         targetSets,
         targetReps,
         targetRepsMax,
-        ...pairChoice(name, { weight: text(formData, "pairWeight"), reps: text(formData, "pairReps") }),
         notes: notes || null,
         position,
       },
@@ -212,26 +212,21 @@ export async function addExercise(
 }
 
 /**
- * What the coach chose to show as x+x ("1" or "0"), to save with an exercise.
- * Empty when it is what the exercise's name already says.
+ * Changes how an exercise is counted, for good: in every program of the coach,
+ * in the next time it is added, and in the workouts that were logged.
  */
-function pairChoice(name: string, chosen: { weight: string; reps: string }) {
-  const byName = pairByName(name);
-  const choice = (value: string, auto: boolean) => ((value !== "1" && value !== "0") || (value === "1") === auto ? null : value === "1");
-  return { pairWeight: choice(chosen.weight, byName.weight), pairReps: choice(chosen.reps, byName.reps) };
-}
-
-/** Turns x+x on or off in the weight and the reps of an exercise in the program. Logged workouts do not change. */
-export async function setExercisePair(programId: string, exerciseId: string, pair: { weight: boolean; reps: boolean }): Promise<void> {
+export async function setExerciseCounting(exerciseName: string, counting: Counting): Promise<void> {
   const user = await requireUser();
-  const program = await getOwnedProgram(programId, user.id);
-  const exercise = program.exercises.find((e) => e.id === exerciseId);
-  if (!exercise) return;
-  await prisma.exercise.updateMany({
-    where: { id: exercise.id },
-    data: pairChoice(exercise.name, { weight: pair.weight ? "1" : "0", reps: pair.reps ? "1" : "0" }),
+  const name = exerciseKey(String(exerciseName));
+  const count = COUNT_KINDS.find((k) => k.kind === counting.count)?.kind;
+  if (!name || name.length > MAX_NAME || !count) return;
+  const data = { count, pairWeight: counting.pairWeight === true, pairReps: counting.pairReps === true };
+  await prisma.exerciseCounting.upsert({
+    where: { coachId_name: { coachId: user.id, name } },
+    create: { coachId: user.id, name, ...data },
+    update: data,
   });
-  revalidatePath(`/programs/${program.id}`);
+  revalidatePath("/", "layout");
 }
 
 export async function deleteExercise(programId: string, exerciseId: string): Promise<void> {
@@ -368,7 +363,7 @@ export type LoggedExercise = {
   exerciseId: string | null;
   loggedIndex: number | null;
   note: string;
-  // In a work method by time, seconds instead of reps.
+  // Seconds instead of reps in a work method by time, or in an exercise counted in seconds.
   sets: { reps: number; seconds?: number; weight: number }[];
 };
 
@@ -404,12 +399,13 @@ export async function logWorkout(
   const notes = input.notes.trim();
   if (notes.length > MAX_NOTES) return { error: "ההערות ארוכות מדי." };
 
+  const countings = await getCountings(user.id);
   const byId = new Map(program.exercises.map((e) => [e.id, e]));
   // The part names are copied only when the program has more than one part.
   const partNames = new Map(program.parts.map((p, i) => [p.id, program.parts.length > 1 ? partTitle(p.name, i) : null]));
   const methods = new Map(program.methods.map((m) => [m.id, m]));
-  /** The copy to save, and whether the exercise is by time. Null when there is no such exercise. */
-  const copyOf = (logged: LoggedExercise): { copy: SetCopy; byTime: boolean } | null => {
+  /** The copy to save, and whether its sets are in seconds. Null when there is no such exercise. */
+  const copyOf = (logged: LoggedExercise): { copy: SetCopy; seconds: boolean } | null => {
     if (typeof logged.loggedIndex === "number") {
       // Already logged: everything it was saved with stays.
       const sets = editing ? saved.sets.filter((s) => s.exerciseIndex === logged.loggedIndex) : [];
@@ -417,14 +413,14 @@ export async function logWorkout(
       const { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps } = sets[0];
       return {
         copy: { exerciseId, exerciseName, partName, methodId, methodLabel, pairWeight, pairReps },
-        byTime: sets.some((s) => s.seconds !== null),
+        seconds: sets.some((s) => loggedAmount(s, exerciseCounting(exerciseName, countings)).seconds !== null),
       };
     }
     const exercise = logged.exerciseId ? byId.get(logged.exerciseId) : undefined;
     if (!exercise) return null;
     const method = exercise.methodId ? methods.get(exercise.methodId) : undefined;
     const byTime = method?.kind === "TIME";
-    const pair = exercisePair(exercise);
+    const counting = exerciseCounting(exercise.name, countings);
     return {
       copy: {
         exerciseId: exercise.id,
@@ -432,10 +428,10 @@ export async function logWorkout(
         partName: partNames.get(exercise.partId) ?? null,
         methodId: method?.id ?? null,
         methodLabel: method ? methodLabel(method) : null,
-        pairWeight: pair.weight,
-        pairReps: pair.reps && !byTime,
+        pairWeight: counting.pairWeight,
+        pairReps: counting.pairReps && !byTime,
       },
-      byTime,
+      seconds: byTime || inSeconds(counting.count),
     };
   };
   const sets: (SetCopy & { exerciseIndex: number; setNumber: number; reps: number; seconds: number | null; weight: number })[] = [];
@@ -444,7 +440,7 @@ export async function logWorkout(
   for (const logged of input.exercises) {
     const found = copyOf(logged);
     if (!found || logged.sets.length === 0) continue;
-    const { copy, byTime } = found;
+    const { copy, seconds } = found;
     const whole = (n: number | undefined) => (Number.isFinite(n) ? Math.max(0, Math.min(10000, Math.round(n as number))) : 0);
     logged.sets.slice(0, 50).forEach((s, i) => {
       const weight = Number.isFinite(s.weight) ? Math.max(0, Math.min(10000, s.weight)) : 0;
@@ -452,8 +448,8 @@ export async function logWorkout(
         ...copy,
         exerciseIndex,
         setNumber: i + 1,
-        reps: byTime ? 0 : whole(s.reps),
-        seconds: byTime ? whole(s.seconds) : null,
+        reps: seconds ? 0 : whole(s.reps),
+        seconds: seconds ? whole(s.seconds) : null,
         weight,
       });
     });

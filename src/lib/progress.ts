@@ -1,22 +1,12 @@
 import "server-only";
 import { prisma } from "@/lib/db";
-import { EXERCISE_BANK } from "@/lib/exerciseBank";
+import { exerciseKey } from "@/lib/exerciseBank";
 import { toYMD } from "@/lib/dates";
-import { setVolume } from "@/lib/pairs";
+import { exerciseCounting, loggedAmount, setVolume, type Countings } from "@/lib/counting";
 
 // Progress of a trainee, worked out from the sets already logged: the history
 // of each exercise, its best set in each workout, personal records, and the
 // workout before ("last time"). Nothing here is stored; it is all calculated.
-
-// Workouts logged before the exercise bank moved to English names have the old
-// Hebrew names. They are matched to the English name, so the history goes on.
-const englishByHebrew = new Map(EXERCISE_BANK.flatMap((g) => g.exercises.map((e) => [e.he, e.name] as const)));
-
-/** The name an exercise is tracked by: its English name when it was logged under the old Hebrew one. */
-export function exerciseKey(name: string): string {
-  const trimmed = name.trim();
-  return englishByHebrew.get(trimmed) ?? trimmed;
-}
 
 // In x+x (pairWeight, pairReps) the numbers are of one side, and so are the
 // best sets, the records and the changes.
@@ -32,7 +22,7 @@ export type ExerciseWorkout = {
 /**
  * What an exercise is measured by: the weight (with the reps at that weight),
  * the reps alone (body weight, never a weight above 0), or the seconds (a work
- * method by time).
+ * method by time, or an exercise counted in seconds).
  */
 export type Measure = "weight" | "reps" | "seconds";
 
@@ -77,9 +67,9 @@ export function volumeOf(sets: Omit<LoggedSet, "seconds">[]): number {
 /**
  * Every exercise the trainee has logged, with its workouts from the oldest to
  * the newest. The keys are the names from exerciseKey; the shown name is the
- * last one logged.
+ * last one logged. Reps or seconds: by how the coach counts it (countings).
  */
-export async function getTraineeHistory(traineeId: string) {
+export async function getTraineeHistory(traineeId: string, countings: Countings) {
   const sessions = await prisma.workoutSession.findMany({
     where: { isLogged: true, program: { traineeId } },
     orderBy: [{ date: "asc" }, { createdAt: "asc" }],
@@ -88,7 +78,15 @@ export async function getTraineeHistory(traineeId: string) {
       date: true,
       sets: {
         orderBy: [{ exerciseIndex: "asc" }, { setNumber: "asc" }],
-        select: { exerciseName: true, reps: true, seconds: true, weight: true, pairWeight: true, pairReps: true },
+        select: {
+          exerciseName: true,
+          reps: true,
+          seconds: true,
+          weight: true,
+          pairWeight: true,
+          pairReps: true,
+          methodLabel: true,
+        },
       },
     },
   });
@@ -108,8 +106,7 @@ export async function getTraineeHistory(traineeId: string) {
         entry.workouts.push(workout);
       }
       workout.sets.push({
-        reps: set.reps,
-        seconds: set.seconds,
+        ...loggedAmount(set, exerciseCounting(key, countings)),
         weight: set.weight,
         pairWeight: set.pairWeight,
         pairReps: set.pairReps,
@@ -157,7 +154,7 @@ export function changeFromLast(previous: Best, current: Best, measure: Measure):
   let text = "";
   if (measure === "seconds" && current.seconds !== previous.seconds) {
     diff = current.seconds - previous.seconds;
-    text = `${signed(diff)} שניות`;
+    text = `${signed(diff)} שניות${current.pairReps ? " לכל צד" : ""}`;
   } else if (measure === "weight" && current.weight !== previous.weight) {
     diff = current.weight - previous.weight;
     text = `${signed(diff)} ק"ג${current.pairWeight ? " לכל יד" : ""}`;

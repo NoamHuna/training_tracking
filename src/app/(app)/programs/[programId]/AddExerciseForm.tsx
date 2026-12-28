@@ -4,9 +4,9 @@ import type { MethodKind } from "@prisma/client";
 import { useActionState, useMemo, useState } from "react";
 import { input, label, primaryButton, secondaryButton } from "@/components/forms";
 import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup, isBankName, matchesSearch, MIN_SEARCH } from "@/lib/exerciseBank";
-import { pairByName, type Pair } from "@/lib/pairs";
+import { countingText, exerciseCounting, inSeconds, type Countings } from "@/lib/counting";
 import { addExercise, type FormState } from "../../actions";
-import { PairPills } from "./PairButton";
+import { HoldToEdit } from "./HoldToEdit";
 
 export type CustomExercise = { group: string; name: string };
 
@@ -17,6 +17,9 @@ export type CustomExercise = { group: string; name: string };
  * name). A new name is saved to the coach's bank: before adding, the coach
  * picks its group (a guess is already chosen).
  *
+ * How it is counted (reps, seconds, weight, x+x) comes with the exercise and is
+ * only shown. A long press, here or in the bank, changes it.
+ *
  * In a work method ("+ תרגיל לשיטה") there are no sets (the rounds decide),
  * and in a method by time no reps either.
  */
@@ -24,11 +27,13 @@ export function AddExerciseForm({
   programId,
   partId,
   customExercises,
+  countings,
   method,
 }: {
   programId: string;
   partId: string;
   customExercises: CustomExercise[];
+  countings: Countings;
   method?: { id: string; kind: MethodKind };
 }) {
   const [open, setOpen] = useState(false);
@@ -38,27 +43,28 @@ export function AddExerciseForm({
   const [suggestOpen, setSuggestOpen] = useState(false);
   // The group question for a name that is not in the bank.
   const [group, setGroup] = useState<string | null>(null);
-  // Reps and the range end are kept here so the range end starts above the reps.
-  const [reps, setReps] = useState("10");
+  // Reps (or seconds) and the range end are kept here so the range end starts
+  // above the reps. Null: the usual number, 10 reps or 30 seconds.
+  const [typedReps, setReps] = useState<string | null>(null);
   const [repsMax, setRepsMax] = useState("");
-  // x+x is decided by the name until the coach changes it.
-  const [pairChosen, setPairChosen] = useState<Pair | null>(null);
-  const pair = pairChosen ?? pairByName(name);
-  // Another name starts again from what that name says.
+  // How it is counted is decided by the exercise.
+  const counting = exerciseCounting(name, countings);
+  const byTime = method?.kind === "TIME";
+  const unit = inSeconds(counting.count) ? "שניות" : "חזרות";
+  const reps = typedReps ?? (inSeconds(counting.count) ? "30" : "10");
   const changeName = (n: string) => {
     setName(n);
     setGroup(null);
-    setPairChosen(null);
   };
   const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
     const result = await addExercise(programId, partId, prev, formData);
     if (!result.error) {
       setOpen(false);
       changeName("");
-      setReps("10");
+      setReps(null);
       setRepsMax("");
     } else {
-      setReps(result.values?.reps ?? "10");
+      setReps(result.values?.reps || null);
       setRepsMax(result.values?.repsMax ?? "");
     }
     return result;
@@ -78,7 +84,6 @@ export function AddExerciseForm({
       </button>
     );
   }
-  const withReps = method?.kind !== "TIME";
   const values = state.values;
   return (
     <form
@@ -138,7 +143,12 @@ export function AddExerciseForm({
           </button>
         </div>
       </div>
-      {withReps && (
+      {name.trim() !== "" && (
+        <HoldToEdit name={name} counting={counting}>
+          <p className="py-1 text-sm text-gray-500">{countingText(counting, byTime)}</p>
+        </HoldToEdit>
+      )}
+      {!byTime && (
         <div className="flex gap-3">
           {!method && (
             <label className="block flex-1">
@@ -147,7 +157,7 @@ export function AddExerciseForm({
             </label>
       )}
         <label className="block flex-1">
-          <span className={label}>חזרות</span>
+          <span className={label}>{unit}</span>
           <input
             name="reps"
             type="number"
@@ -177,18 +187,6 @@ export function AddExerciseForm({
           />
         </label>
       </div>
-      )}
-      {name.trim() !== "" && (
-        <div>
-          <span className={label}>לרשום כ-x+x</span>
-          <PairPills pair={pair} withReps={withReps} onChange={setPairChosen} />
-          {pairChosen && (
-            <>
-              <input type="hidden" name="pairWeight" value={pairChosen.weight ? "1" : "0"} />
-              <input type="hidden" name="pairReps" value={pairChosen.reps ? "1" : "0"} />
-            </>
-          )}
-        </div>
       )}
       <label className="block">
         <span className={label}>הערות</span>
@@ -235,6 +233,7 @@ export function AddExerciseForm({
       {bankOpen && (
         <ExerciseBank
           customExercises={customExercises}
+          countings={countings}
           onPick={(picked) => {
             changeName(picked);
             setBankOpen(false);
@@ -273,10 +272,12 @@ function repsMin(reps: string) {
 /** The exercise bank over the page: grouped by muscle, with a search. */
 function ExerciseBank({
   customExercises,
+  countings,
   onPick,
   onClose,
 }: {
   customExercises: CustomExercise[];
+  countings: Countings;
   onPick: (name: string) => void;
   onClose: () => void;
 }) {
@@ -329,9 +330,11 @@ function ExerciseBank({
               <ul className="divide-y divide-gray-100">
                 {g.exercises.map((e) => (
                   <li key={e}>
-                    <button type="button" onClick={() => onPick(e)} className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50">
-                      {e}
-                    </button>
+                    <HoldToEdit name={e} counting={exerciseCounting(e, countings)}>
+                      <button type="button" onClick={() => onPick(e)} className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50">
+                        {e}
+                      </button>
+                    </HoldToEdit>
                   </li>
                 ))}
               </ul>

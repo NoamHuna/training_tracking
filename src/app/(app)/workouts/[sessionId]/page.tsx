@@ -4,9 +4,10 @@ import { secondaryButton } from "@/components/forms";
 import { Card, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, toYMD } from "@/lib/dates";
-import { pairText, setVolume } from "@/lib/pairs";
-import { bestSet, changeFromLast, exerciseKey, getTraineeHistory, isNewRecord, measureOf, volumeOf } from "@/lib/progress";
-import { getOwnedSession } from "@/lib/training";
+import { exerciseCounting, loggedAmount, pairText, setVolume } from "@/lib/counting";
+import { exerciseKey } from "@/lib/exerciseBank";
+import { bestSet, changeFromLast, getTraineeHistory, isNewRecord, measureOf, volumeOf } from "@/lib/progress";
+import { getCountings, getOwnedSession } from "@/lib/training";
 
 // Up to two decimals, with thousands separators (as in the first version).
 const num = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -19,6 +20,10 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
   const session = await getOwnedSession(sessionId, user.id);
   if (!session.isLogged) notFound();
 
+  const countings = await getCountings(user.id);
+  // Reps or seconds, by how each exercise is counted.
+  const loggedSets = session.sets.map((s) => ({ ...s, ...loggedAmount(s, exerciseCounting(s.exerciseName, countings)) }));
+
   // The sets grouped by exercise, in the order they were logged.
   type LoggedExercise = {
     index: number;
@@ -26,10 +31,10 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
     part: string | null;
     methodId: string | null;
     methodLabel: string | null;
-    sets: typeof session.sets;
+    sets: typeof loggedSets;
   };
   const exercises: LoggedExercise[] = [];
-  for (const set of session.sets) {
+  for (const set of loggedSets) {
     const last = exercises.at(-1);
     if (last?.index === set.exerciseIndex) last.sets.push(set);
     else
@@ -53,7 +58,7 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
   const program = session.program;
 
   // Each exercise compared with its workout before this one.
-  const history = await getTraineeHistory(program.traineeId);
+  const history = await getTraineeHistory(program.traineeId, countings);
   const progress = (name: string) => {
     const workouts = history.get(exerciseKey(name))?.workouts ?? [];
     const index = workouts.findIndex((w) => w.sessionId === session.id);
@@ -82,7 +87,7 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
           {[
             { value: num(exercises.length), label: "תרגילים" },
             { value: num(session.sets.length), label: "סטים" },
-            { value: num(volumeOf(session.sets)), label: 'ק"ג נפח' },
+            { value: num(volumeOf(loggedSets)), label: 'ק"ג נפח' },
           ].map((s) => (
             <div key={s.label} className="rounded-xl border border-gray-200 bg-white p-3 text-center">
               <p className="text-xl font-bold text-blue-700">{s.value}</p>
@@ -101,8 +106,10 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
           const first = group[0];
           const i = exercises.indexOf(first);
           const body = (ex: LoggedExercise) => {
-            // In a work method by time, seconds were logged instead of reps.
+            // Seconds instead of reps: a work method by time, or an exercise counted in seconds.
             const byTime = ex.sets.some((s) => s.seconds !== null);
+            // Without any weight there is no weight and no volume to show.
+            const weighted = ex.sets.some((s) => s.weight > 0);
             const p = progress(ex.name);
             return (
               <>
@@ -123,22 +130,22 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
                     <tr className="text-gray-500">
                       <th className="py-1 font-medium">{ex.methodId ? "סבב" : "סט"}</th>
                       <th className="py-1 font-medium">{byTime ? "שניות" : "חזרות"}</th>
-                      <th className="py-1 font-medium">משקל (ק&quot;ג)</th>
-                      {!byTime && <th className="py-1 font-medium">נפח</th>}
+                      {weighted && <th className="py-1 font-medium">משקל (ק&quot;ג)</th>}
+                      {weighted && !byTime && <th className="py-1 font-medium">נפח</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {ex.sets.map((s) => (
                       <tr key={s.id} className="odd:bg-gray-50">
                         <td className="py-1.5 font-bold text-blue-700">{s.setNumber}</td>
-                        <td className="py-1.5">{byTime ? s.seconds : pairText(s.reps, s.pairReps)}</td>
-                        <td className="py-1.5">{pairText(s.weight, s.pairWeight)}</td>
-                        {!byTime && <td className="py-1.5 font-medium">{num(setVolume(s))}</td>}
+                        <td className="py-1.5">{pairText(s.seconds ?? s.reps, s.pairReps)}</td>
+                        {weighted && <td className="py-1.5">{pairText(s.weight, s.pairWeight)}</td>}
+                        {weighted && !byTime && <td className="py-1.5 font-medium">{num(setVolume(s))}</td>}
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volumeOf(ex.sets))} ק&quot;ג</p>}
+                {weighted && !byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volumeOf(ex.sets))} ק&quot;ג</p>}
                 {notes.has(ex.index) && (
                   <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>
                 )}

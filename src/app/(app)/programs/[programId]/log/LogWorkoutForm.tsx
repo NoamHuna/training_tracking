@@ -4,15 +4,18 @@ import { useLayoutEffect, useRef, useState, useTransition } from "react";
 import { TrashIcon } from "@/components/ConfirmRemove";
 import { input, primaryButton, secondaryButton } from "@/components/forms";
 import { formatDMY, maskDMY, parseDMY } from "@/lib/dates";
-import { pairText, type Pair } from "@/lib/pairs";
+import { pairText, type Counting } from "@/lib/counting";
 import { logWorkout } from "../../../actions";
+import { HoldToEdit } from "../HoldToEdit";
 
+// reps is the amount the coach types: reps, or seconds in an exercise counted
+// in seconds. seconds is only for the rounds with ✓ in a method by time.
 type Values = { reps: string; seconds: string; weight: string };
 // What the coach typed, and in gray (the placeholder) what was done last time.
 // A field that was not touched is saved with its gray value.
 // done: in a method by time, the round is marked with ✓; only those are saved.
 type Row = Values & { hint: Values; done: boolean };
-type SavedSet = { reps: number; seconds: number | null; weight: number };
+type SavedSet = { amount: number; seconds: number | null; weight: number };
 
 /** An exercise of the form, from the program or from the saved workout that is edited. */
 export type FormExercise = {
@@ -23,10 +26,15 @@ export type FormExercise = {
   part: string | null;
   // A work method: its exercises stand together in a frame, each set is a round.
   method: { id: string; label: string } | null;
-  // In a method by time, the planned seconds of a round.
+  // In a method by time, the planned seconds of a round (marked with ✓).
   seconds: number | null;
+  // How the exercise is counted; a long press on its name changes it.
+  counting: Counting;
+  // What the coach types in each set, and whether there is a weight to type.
+  unit: "reps" | "seconds";
+  weighted: boolean;
   // Written as x+x; the coach types the number of one side.
-  pair: Pair;
+  pair: { weight: boolean; reps: boolean };
   sets: number;
   reps: number;
   repsMax: number | null;
@@ -54,10 +62,10 @@ const EMPTY: Values = { reps: "", seconds: "", weight: "" };
 function hintFor(e: FormExercise, set: number): Values {
   const done = e.last?.sets[set] ?? e.last?.sets.at(-1);
   // Last time may have been by time (without reps), or the other way around.
-  // A plain hyphen keeps the range in reading order (see repsText).
+  // A plain hyphen keeps the range in reading order (see amountText).
   const planned = e.repsMax ? `${e.reps}-${e.repsMax}` : String(e.reps);
   return {
-    reps: done && done.reps > 0 ? String(done.reps) : planned,
+    reps: done && done.amount > 0 ? String(done.amount) : planned,
     seconds: String(e.seconds ?? ""),
     weight: done && done.weight > 0 ? String(done.weight) : "",
   };
@@ -71,7 +79,7 @@ function rowsFor(e: FormExercise): ExerciseRows {
       ...base,
       note: e.logged.note,
       sets: e.logged.sets.map((s) => {
-        const values = { reps: String(s.reps), seconds: String(s.seconds ?? ""), weight: s.weight > 0 ? String(s.weight) : "" };
+        const values = { reps: String(s.amount), seconds: String(s.seconds ?? ""), weight: s.weight > 0 ? String(s.weight) : "" };
         // Clearing the weight means no weight; cleared reps go back to what was saved.
         return { ...values, hint: { ...values, weight: "" }, done: s.seconds !== null };
       }),
@@ -84,6 +92,8 @@ function rowsFor(e: FormExercise): ExerciseRows {
     sets: Array.from({ length: count }, (_, i) => ({ ...EMPTY, hint: hintFor(e, i), done: false })),
   };
 }
+
+const UNIT = { reps: "חזרות", seconds: "שניות" };
 
 /** What a row is saved with: what was typed, or else the gray value. A gray range is not a number to save. */
 function resolved(s: Row): Values {
@@ -169,7 +179,13 @@ export function LogWorkoutForm({
   initialNotes: string;
   exercises: FormExercise[];
 }) {
-  const [rows, setRows] = useState<ExerciseRows[]>(() => exercises.map(rowsFor));
+  const [typedRows, setRows] = useState<ExerciseRows[]>(() => exercises.map(rowsFor));
+  // What was typed stays when the coach changes how an exercise is counted
+  // here; only the unit, the weight field and x+x follow the change.
+  const rows = typedRows.map((r) => {
+    const now = exercises.find((e) => e.exerciseId === r.exercise.exerciseId && e.loggedIndex === r.exercise.loggedIndex);
+    return now ? { ...r, exercise: { ...r.exercise, counting: now.counting, unit: now.unit, weighted: now.weighted, pair: now.pair } } : r;
+  });
   const [date, setDate] = useState(initialDate);
   const [editingDate, setEditingDate] = useState(false);
   const [dateInput, setDateInput] = useState("");
@@ -242,12 +258,12 @@ export function LogWorkoutForm({
     const present = rows.map((r, ex) => ({ ...r, ex })).filter((r) => !r.left);
     // A weight was typed, but the reps are still a gray range.
     const missing = present.flatMap((r) =>
-      r.exercise.seconds !== null ? [] : r.sets.flatMap((s, set) => (s.weight && !resolved(s).reps ? [{ r, set }] : [])),
+      r.exercise.seconds !== null ? [] : r.sets.flatMap((s, set) => (r.exercise.weighted && s.weight && !resolved(s).reps ? [{ r, set }] : [])),
     );
     if (missing.length > 0) {
       const { r, set } = missing[0];
       setIncomplete(new Set(missing.map((m) => `${m.r.ex}-${m.set}`)));
-      setError(`יש לבחור חזרות ב${r.exercise.method ? "סבב" : "סט"} ${set + 1} של ${r.exercise.name}.`);
+      setError(`יש לבחור ${UNIT[r.exercise.unit]} ב${r.exercise.method ? "סבב" : "סט"} ${set + 1} של ${r.exercise.name}.`);
       return;
     }
     const done = present.map((r) => ({
@@ -276,8 +292,8 @@ export function LogWorkoutForm({
           note: d.note,
           sets: d.sets.map((s) => ({
             reps: parseInt(s.reps, 10) || 0,
-            seconds: parseInt(s.seconds, 10) || 0,
-            weight: parseFloat(s.weight) || 0,
+            seconds: parseInt(d.exercise.unit === "seconds" ? s.reps : s.seconds, 10) || 0,
+            weight: (d.exercise.weighted && parseFloat(s.weight)) || 0,
           })),
         })),
       });
@@ -316,7 +332,9 @@ export function LogWorkoutForm({
     return (
       <section key={ex} className={frame}>
         <div className="flex items-start gap-3">
-          <h2 className="min-w-0 flex-1 font-semibold text-gray-900">{e.name}</h2>
+          <HoldToEdit name={e.name} counting={e.counting} className="min-w-0 flex-1">
+            <h2 className="font-semibold text-gray-900">{e.name}</h2>
+          </HoldToEdit>
           <button
             type="button"
             onClick={() => setLeft(ex, true)}
@@ -329,13 +347,17 @@ export function LogWorkoutForm({
         </div>
         {!e.logged && (
           <p className="text-sm text-gray-500">
-            {e.last ? `בפעם הקודמת: ${formatDMY(e.last.date)}` : `עדיין לא נרשם${r.range ? ". יש לבחור חזרות בכל סט." : ""}`}
+            {e.last ? `בפעם הקודמת: ${formatDMY(e.last.date)}` : `עדיין לא נרשם${r.range ? `. יש לבחור ${UNIT[e.unit]} בכל ${inMethod ? "סבב" : "סט"}.` : ""}`}
           </p>
         )}
-        <div className="mt-3 grid grid-cols-[2.5rem_1fr_1fr_2rem] items-center gap-2 text-sm">
+        <div
+          className={`mt-3 grid items-center gap-2 text-sm ${
+            e.weighted ? "grid-cols-[2.5rem_1fr_1fr_2rem]" : "grid-cols-[2.5rem_1fr_2rem]"
+          }`}
+        >
           <span className="text-center font-medium text-gray-500">{inMethod ? "סבב" : "סט"}</span>
-          <span className="text-center font-medium text-gray-500">{byTime ? "בוצע" : "חזרות"}</span>
-          <span className="text-center font-medium text-gray-500">משקל (ק&quot;ג)</span>
+          <span className="text-center font-medium text-gray-500">{byTime ? "בוצע" : UNIT[e.unit]}</span>
+          {e.weighted && <span className="text-center font-medium text-gray-500">משקל (ק&quot;ג)</span>}
           <span />
           {r.sets.map((s, set) => {
             const cellClass = `${cell} ${incomplete.has(`${ex}-${set}`) ? "border-red-500" : ""}`;
@@ -363,7 +385,7 @@ export function LogWorkoutForm({
                   </button>
                 ) : r.range ? (
                   <select
-                    aria-label={`חזרות, סט ${set + 1}`}
+                    aria-label={`${UNIT[e.unit]}, סט ${set + 1}`}
                     value={s.reps}
                     onChange={(ev) => updateSet(ex, set, { reps: ev.target.value })}
                     className={`${cellClass} ${s.reps ? "" : "text-gray-400"}`}
@@ -379,7 +401,7 @@ export function LogWorkoutForm({
                 ) : (
                   <NumberField
                     inputMode="numeric"
-                    aria-label={`חזרות, סט ${set + 1}`}
+                    aria-label={`${UNIT[e.unit]}, סט ${set + 1}`}
                     value={s.reps}
                     hint={s.hint.reps}
                     pair={e.pair.reps}
@@ -387,19 +409,21 @@ export function LogWorkoutForm({
                     className={cellClass}
                   />
                 )}
-                <NumberField
-                  inputMode="decimal"
-                  aria-label={`משקל, סט ${set + 1}`}
-                  value={s.weight}
-                  hint={s.hint.weight}
-                  pair={e.pair.weight}
-                  // A weight typed in a round by time means the round was done.
-                  onChange={(text) => {
-                    const weight = text.replace(",", ".").replace(/[^\d.]/g, "");
-                    updateSet(ex, set, weight && byTime ? { weight, done: true } : { weight });
-                  }}
-                  className={cellClass}
-                />
+                {e.weighted && (
+                  <NumberField
+                    inputMode="decimal"
+                    aria-label={`משקל, סט ${set + 1}`}
+                    value={s.weight}
+                    hint={s.hint.weight}
+                    pair={e.pair.weight}
+                    // A weight typed in a round by time means the round was done.
+                    onChange={(text) => {
+                      const weight = text.replace(",", ".").replace(/[^\d.]/g, "");
+                      updateSet(ex, set, weight && byTime ? { weight, done: true } : { weight });
+                    }}
+                    className={cellClass}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => removeSet(ex, set)}
