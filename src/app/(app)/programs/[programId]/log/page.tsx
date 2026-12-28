@@ -1,69 +1,114 @@
 import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
-import { todayYMD, toYMD } from "@/lib/dates";
+import { formatDMY, todayYMD, toYMD } from "@/lib/dates";
 import { methodIcon, methodLabel } from "@/lib/methods";
+import { exercisePair } from "@/lib/pairs";
 import { partTitle } from "@/lib/parts";
 import { exerciseKey, getTraineeHistory } from "@/lib/progress";
 import { getOwnedProgram, getOwnedSession } from "@/lib/training";
-import { LogWorkoutForm } from "./LogWorkoutForm";
+import { LogWorkoutForm, type FormExercise } from "./LogWorkoutForm";
 
 // Logging a workout: a planned one (?session=...) or a new one ("+ אימון").
+// With &edit=1, editing a workout that was already logged.
 export default async function LogWorkoutPage({ params, searchParams }: PageProps<"/programs/[programId]/log">) {
   const { programId } = await params;
-  const { session: sessionParam } = await searchParams;
+  const { session: sessionParam, edit } = await searchParams;
   const user = await requireUser();
   const program = await getOwnedProgram(programId, user.id);
+  const session = typeof sessionParam === "string" ? await getOwnedSession(sessionParam, user.id) : null;
+  if (session && session.programId !== program.id) notFound();
+  if (session?.isLogged && edit !== "1") redirect(`/workouts/${session.id}`);
+  const saved = session?.isLogged ? session : null;
 
-  let sessionId: string | null = null;
-  let date = todayYMD();
-  if (typeof sessionParam === "string") {
-    const planned = await getOwnedSession(sessionParam, user.id);
-    if (planned.programId !== program.id) notFound();
-    if (planned.isLogged) redirect(`/workouts/${planned.id}`);
-    sessionId = planned.id;
-    date = toYMD(planned.scheduledDate);
-  }
-
-  // "Last time": the latest workout of each exercise, shown in gray in its fields.
+  // "Last time": the latest workout of each exercise, shown in gray in its
+  // fields. When editing, the latest one before the edited workout.
   const history = await getTraineeHistory(program.traineeId);
+  const lastOf = (name: string) => {
+    const workouts = history.get(exerciseKey(name))?.workouts ?? [];
+    if (!saved) return workouts.at(-1) ?? null;
+    return workouts.findLast((w) => w.sessionId !== saved.id && w.date <= toYMD(saved.date)) ?? null;
+  };
+
+  const planned: FormExercise[] = program.exercises.map((e) => {
+    // The part's title, only when the program has more than one part.
+    const partIndex = program.parts.findIndex((p) => p.id === e.partId);
+    const part = program.parts.length > 1 ? partTitle(program.parts[partIndex].name, partIndex) : null;
+    // A work method: its title, and in a method by time the planned seconds.
+    const m = e.methodId ? program.methods.find((x) => x.id === e.methodId) : undefined;
+    const last = lastOf(e.name);
+    return {
+      exerciseId: e.id,
+      loggedIndex: null,
+      name: e.name,
+      part,
+      method: m ? { id: m.id, label: `${methodIcon(m.kind)} ${methodLabel(m)}` } : null,
+      seconds: m?.kind === "TIME" ? (m.workSeconds ?? 0) : null,
+      pair: exercisePair(e),
+      sets: e.targetSets,
+      reps: e.targetReps,
+      repsMax: e.targetRepsMax,
+      last: last && { date: last.date, sets: last.sets },
+      logged: null,
+      // Not in the workout that is edited; the coach can add it.
+      left: saved !== null,
+    };
+  });
+
+  let exercises = planned;
+  if (saved) {
+    // The exercises as they were logged, also ones no longer in the program.
+    const notes = new Map(saved.exerciseNotes.map((n) => [n.exerciseIndex, n.text]));
+    exercises = [];
+    for (const index of new Set(saved.sets.map((s) => s.exerciseIndex))) {
+      const sets = saved.sets.filter((s) => s.exerciseIndex === index);
+      const first = sets[0];
+      const now = planned.find((e) => e.exerciseId === first.exerciseId);
+      const byTime = sets.some((s) => s.seconds !== null);
+      exercises.push({
+        exerciseId: first.exerciseId,
+        loggedIndex: index,
+        name: first.exerciseName,
+        part: first.partName,
+        method: first.methodId ? { id: first.methodId, label: first.methodLabel ?? "" } : null,
+        seconds: byTime ? (now?.seconds ?? first.seconds ?? 0) : null,
+        pair: { weight: first.pairWeight, reps: first.pairReps },
+        sets: sets.length,
+        reps: now?.reps ?? first.reps,
+        repsMax: now?.repsMax ?? null,
+        last: null,
+        logged: { note: notes.get(index) ?? "", sets: sets.map((s) => ({ reps: s.reps, seconds: s.seconds, weight: s.weight })) },
+        left: false,
+      });
+    }
+    // The program's other exercises, each after the one that is before it in the program.
+    planned.forEach((e, i) => {
+      if (exercises.some((x) => x.exerciseId === e.exerciseId)) return;
+      const before = i > 0 ? exercises.findLastIndex((x) => x.exerciseId === planned[i - 1].exerciseId) : -1;
+      exercises.splice(before + 1, 0, e);
+    });
+  }
 
   return (
     <>
       <PageHeader
-        title="רישום אימון"
+        title={saved ? "עריכת אימון" : "רישום אימון"}
         subtitle={program.name}
-        back={{ href: `/programs/${program.id}?tab=workouts`, label: program.name }}
+        back={
+          saved
+            ? { href: `/workouts/${saved.id}`, label: `אימון ${formatDMY(toYMD(saved.date))}` }
+            : { href: `/programs/${program.id}?tab=workouts`, label: program.name }
+        }
       />
       <LogWorkoutForm
+        // Another workout starts from its own values.
+        key={session?.id ?? "new"}
         programId={program.id}
-        sessionId={sessionId}
-        initialDate={date}
-        exercises={program.exercises.map((e) => {
-          // The part's title, only when the program has more than one part.
-          const partIndex = program.parts.findIndex((p) => p.id === e.partId);
-          const part = program.parts.length > 1 ? partTitle(program.parts[partIndex].name, partIndex) : null;
-          // A work method: its title, and in a method by time the planned seconds.
-          const m = e.methodId ? program.methods.find((x) => x.id === e.methodId) : undefined;
-          const method = m
-            ? {
-                id: m.id,
-                label: `${methodIcon(m.kind)} ${methodLabel(m)}`,
-                seconds: m.kind === "TIME" ? (m.workSeconds ?? 0) : null,
-              }
-            : null;
-          const last = history.get(exerciseKey(e.name))?.workouts.at(-1) ?? null;
-          return {
-            id: e.id,
-            name: e.name,
-            part,
-            sets: e.targetSets,
-            reps: e.targetReps,
-            repsMax: e.targetRepsMax,
-            method,
-            last: last && { date: last.date, sets: last.sets },
-          };
-        })}
+        sessionId={session?.id ?? null}
+        editing={saved !== null}
+        initialDate={session ? toYMD(saved ? saved.date : session.scheduledDate) : todayYMD()}
+        initialNotes={saved?.notes ?? ""}
+        exercises={exercises}
       />
     </>
   );

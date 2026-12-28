@@ -4,7 +4,9 @@ import type { MethodKind } from "@prisma/client";
 import { useActionState, useMemo, useState } from "react";
 import { input, label, primaryButton, secondaryButton } from "@/components/forms";
 import { EXERCISE_BANK, EXERCISE_GROUPS, guessGroup, isBankName, matchesSearch, MIN_SEARCH } from "@/lib/exerciseBank";
+import { pairByName, type Pair } from "@/lib/pairs";
 import { addExercise, type FormState } from "../../actions";
+import { PairPills } from "./PairButton";
 
 export type CustomExercise = { group: string; name: string };
 
@@ -39,12 +41,20 @@ export function AddExerciseForm({
   // Reps and the range end are kept here so the range end starts above the reps.
   const [reps, setReps] = useState("10");
   const [repsMax, setRepsMax] = useState("");
+  // x+x is decided by the name until the coach changes it.
+  const [pairChosen, setPairChosen] = useState<Pair | null>(null);
+  const pair = pairChosen ?? pairByName(name);
+  // Another name starts again from what that name says.
+  const changeName = (n: string) => {
+    setName(n);
+    setGroup(null);
+    setPairChosen(null);
+  };
   const [state, action, pending] = useActionState<FormState, FormData>(async (prev, formData) => {
     const result = await addExercise(programId, partId, prev, formData);
     if (!result.error) {
       setOpen(false);
-      setName("");
-      setGroup(null);
+      changeName("");
       setReps("10");
       setRepsMax("");
     } else {
@@ -96,8 +106,7 @@ export function AddExerciseForm({
               placeholder="הקלד שם או בחר מהבנק"
               value={name}
               onChange={(e) => {
-                setName(e.target.value);
-                setGroup(null);
+                changeName(e.target.value);
                 setSuggestOpen(true);
               }}
               onBlur={() => setSuggestOpen(false)}
@@ -112,8 +121,7 @@ export function AddExerciseForm({
                       // Before the input's blur, so the pick is not lost.
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
-                        setName(n);
-                        setGroup(null);
+                        changeName(n);
                         setSuggestOpen(false);
                       }}
                       className="w-full px-3 py-2.5 text-start text-gray-900 hover:bg-gray-50"
@@ -170,9 +178,21 @@ export function AddExerciseForm({
         </label>
       </div>
       )}
+      {name.trim() !== "" && (
+        <div>
+          <span className={label}>לרשום כ-x+x</span>
+          <PairPills pair={pair} withReps={withReps} onChange={setPairChosen} />
+          {pairChosen && (
+            <>
+              <input type="hidden" name="pairWeight" value={pairChosen.weight ? "1" : "0"} />
+              <input type="hidden" name="pairReps" value={pairChosen.reps ? "1" : "0"} />
+            </>
+          )}
+        </div>
+      )}
       <label className="block">
         <span className={label}>הערות</span>
-        <input name="notes" maxLength={1000} defaultValue={values?.notes} className={input} />
+        <textarea name="notes" rows={2} maxLength={1000} defaultValue={values?.notes} className={`${input} field-sizing-content`} />
       </label>
       {group !== null && (
         <fieldset className="rounded-lg bg-blue-50 p-3">
@@ -216,8 +236,7 @@ export function AddExerciseForm({
         <ExerciseBank
           customExercises={customExercises}
           onPick={(picked) => {
-            setName(picked);
-            setGroup(null);
+            changeName(picked);
             setBankOpen(false);
           }}
           onClose={() => setBankOpen(false)}

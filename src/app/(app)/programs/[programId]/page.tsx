@@ -3,15 +3,18 @@ import { ConfirmRemove } from "@/components/ConfirmRemove";
 import { primaryButton, secondaryButton } from "@/components/forms";
 import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
-import { formatDMY, formatMonth, todayYMD, toYMD } from "@/lib/dates";
+import { customDates, formatDMY, formatMonth, todayYMD, toYMD } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { methodIcon, methodLabel } from "@/lib/methods";
+import { exercisePair } from "@/lib/pairs";
 import { partTitle, repsText } from "@/lib/parts";
 import { getOwnedProgram } from "@/lib/training";
 import { addPart, deleteExercise, deleteMethod, deletePart, deleteSession } from "../../actions";
 import { AddExerciseForm } from "./AddExerciseForm";
 import { AddMethodForm, EditMethod } from "./MethodForms";
+import { PairButton } from "./PairButton";
 import { PartTitle } from "./PartTitle";
+import { ProgramDates } from "./ProgramDates";
 
 // A program: two tabs, exercises and workouts, and "+ אימון" for a workout that was not planned.
 export default async function ProgramPage({ params, searchParams }: PageProps<"/programs/[programId]">) {
@@ -29,6 +32,9 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
     orderBy: { name: "asc" },
     select: { group: true, name: true },
   });
+  // By the day shown: the day a workout was done, or the day it is planned for.
+  const shownDay = (s: (typeof sessions)[number]) => toYMD(s.isLogged ? s.date : s.scheduledDate);
+  sessions.sort((a, b) => shownDay(a).localeCompare(shownDay(b)));
   const showWorkouts = tab === "workouts";
   // Titles and separators only when there is more than one part.
   const manyParts = program.parts.length > 1;
@@ -44,13 +50,21 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
     <>
       <PageHeader
         title={program.name}
-        subtitle={formatMonth(program.month)}
+        subtitle={[formatMonth(program.month), customDates(program)].filter(Boolean).join(" · ")}
         back={{ href: `/trainees/${program.traineeId}`, label: program.trainee.name }}
         action={
           <Link href={`/programs/${program.id}/log`} className={`${primaryButton} shrink-0`}>
             + אימון
           </Link>
         }
+      />
+      <ProgramDates
+        programId={program.id}
+        start={toYMD(program.startDate)}
+        end={toYMD(program.endDate)}
+        weeklyDays={program.exercises.length > 0 ? program.weeklyDays : []}
+        taken={sessions.map((s) => toYMD(s.scheduledDate))}
+        planned={sessions.filter((s) => !s.isLogged).map((s) => toYMD(s.scheduledDate))}
       />
       <nav className="mb-4 flex border-b border-gray-200">
         <Link href={`/programs/${program.id}`} replace className={tabClass(!showWorkouts)}>
@@ -82,24 +96,32 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
             items.sort((x, y) => x.position - y.position);
             // The exercises are numbered across the part, methods included.
             const numbers = new Map(items.flatMap((i) => i.exercises).map((e, i) => [e.id, i + 1]));
-            const exerciseRow = (e: (typeof exercises)[number], withChips: boolean) => (
-              <li key={e.id} className="flex items-start gap-3 py-3">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
-                  {numbers.get(e.id)}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium text-gray-900">{e.name}</p>
-                  {withChips && (
-                    <div className="mt-1 flex gap-2 text-sm">
-                      {!e.methodId && <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{e.targetSets} סטים</span>}
-                      <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{repsText(e.targetReps, e.targetRepsMax)}</span>
+            const exerciseRow = (e: (typeof exercises)[number], withChips: boolean) => {
+              const pair = exercisePair(e);
+              return (
+                <li key={e.id} className="flex items-start gap-3 py-3">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
+                    {numbers.get(e.id)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-gray-900">{e.name}</p>
+                    <div className="mt-1 flex flex-wrap gap-2 text-sm">
+                      {withChips && !e.methodId && (
+                        <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">{e.targetSets} סטים</span>
+                      )}
+                      {withChips && (
+                        <span className="rounded bg-gray-100 px-2 py-0.5 text-gray-700">
+                          {repsText(e.targetReps, e.targetRepsMax, pair.reps)}
+                        </span>
+                      )}
+                      <PairButton programId={program.id} exerciseId={e.id} pair={pair} withReps={withChips} />
                     </div>
-                  )}
-                  {e.notes && <p className="mt-1 text-sm text-gray-500">{e.notes}</p>}
-                </div>
-                <ConfirmRemove remove={deleteExercise.bind(null, program.id, e.id)} />
-              </li>
-            );
+                    {e.notes && <p className="mt-1 whitespace-pre-line text-sm text-gray-500">{e.notes}</p>}
+                  </div>
+                  <ConfirmRemove remove={deleteExercise.bind(null, program.id, e.id)} />
+                </li>
+              );
+            };
             // Exercises outside a method that follow each other share one card.
             const groups: Item[][] = [];
             for (const item of items) {
@@ -174,8 +196,7 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
           ) : (
             <ul className="-my-3 divide-y divide-gray-100">
               {sessions.map((s) => {
-                // A logged workout shows the day it was done; a planned one, its planned day.
-                const day = toYMD(s.isLogged ? s.date : s.scheduledDate);
+                const day = shownDay(s);
                 // "לא בוצע" only from the next day: today's workout is still planned.
                 const missed = !s.isLogged && day < today;
                 const exerciseCount = new Set(s.sets.map((x) => x.exerciseIndex)).size;
@@ -204,7 +225,7 @@ export default async function ProgramPage({ params, searchParams }: PageProps<"/
                             ? program.exercises.map((e) => e.name).join(" · ")
                             : "לחץ לרישום האימון"}
                       </span>
-                      {s.isLogged && s.notes && <span className="mt-1 block text-sm text-gray-600">{s.notes}</span>}
+                      {s.isLogged && s.notes && <span className="mt-1 block whitespace-pre-line text-sm text-gray-600">{s.notes}</span>}
                     </Link>
                     <ConfirmRemove remove={deleteSession.bind(null, program.id, s.id)} />
                   </li>

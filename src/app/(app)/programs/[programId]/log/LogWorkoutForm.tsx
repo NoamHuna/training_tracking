@@ -1,112 +1,182 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useLayoutEffect, useRef, useState, useTransition } from "react";
+import { TrashIcon } from "@/components/ConfirmRemove";
 import { input, primaryButton, secondaryButton } from "@/components/forms";
-import { formatDMY, parseDMY } from "@/lib/dates";
+import { formatDMY, maskDMY, parseDMY } from "@/lib/dates";
+import { pairText, type Pair } from "@/lib/pairs";
 import { logWorkout } from "../../../actions";
 
 type Values = { reps: string; seconds: string; weight: string };
 // What the coach typed, and in gray (the placeholder) what was done last time.
-// The gray values are never saved.
-type Row = Values & { hint: Values };
-type Method = { id: string; label: string; seconds: number | null };
-type LastSet = { reps: number; seconds: number | null; weight: number };
-type ExerciseRows = {
-  exerciseId: string;
+// A field that was not touched is saved with its gray value.
+// done: in a method by time, the round is marked with ✓; only those are saved.
+type Row = Values & { hint: Values; done: boolean };
+type SavedSet = { reps: number; seconds: number | null; weight: number };
+
+/** An exercise of the form, from the program or from the saved workout that is edited. */
+export type FormExercise = {
+  exerciseId: string | null;
+  // Its place in the saved workout; null when it is not in it yet.
+  loggedIndex: number | null;
   name: string;
   part: string | null;
-  // A work method: its exercises stand together in a frame, each set is a
-  // round, and in a method by time seconds are logged instead of reps.
-  method: Method | null;
+  // A work method: its exercises stand together in a frame, each set is a round.
+  method: { id: string; label: string } | null;
+  // In a method by time, the planned seconds of a round.
+  seconds: number | null;
+  // Written as x+x; the coach types the number of one side.
+  pair: Pair;
+  sets: number;
+  reps: number;
+  repsMax: number | null;
+  // The latest logged workout of this exercise, for the gray values.
+  last: { date: string; sets: SavedSet[] } | null;
+  // What was logged, when a saved workout is edited.
+  logged: { note: string; sets: SavedSet[] } | null;
+  left: boolean;
+};
+
+type ExerciseRows = {
+  exercise: FormExercise;
   // A range of reps: the reps are chosen from a list of every number in it.
   range: number[] | null;
   note: string;
   sets: Row[];
-  // The latest logged workout of this exercise, and the planned reps or
-  // seconds, for the gray values.
-  last: { date: string; sets: LastSet[] } | null;
-  planned: { reps: string; seconds: string };
+  // Left out of this workout (deleted by the coach, who can bring it back).
+  left: boolean;
 };
 
 const EMPTY: Values = { reps: "", seconds: "", weight: "" };
 
-// The gray values of a set: what was done in the same set last time, or else
-// the plan (no weight).
-function hintFor(r: Pick<ExerciseRows, "last" | "planned">, set: number): Values {
-  const done = r.last?.sets[set];
-  if (!done) return { ...r.planned, weight: "" };
+// The gray values of a set: what was done in the same set last time (or in its
+// last set, when there are more sets now), or else the plan, without a weight.
+function hintFor(e: FormExercise, set: number): Values {
+  const done = e.last?.sets[set] ?? e.last?.sets.at(-1);
+  // Last time may have been by time (without reps), or the other way around.
+  // A plain hyphen keeps the range in reading order (see repsText).
+  const planned = e.repsMax ? `${e.reps}-${e.repsMax}` : String(e.reps);
   return {
-    reps: String(done.reps),
-    seconds: done.seconds !== null ? String(done.seconds) : r.planned.seconds,
-    weight: done.weight > 0 ? String(done.weight) : "",
+    reps: done && done.reps > 0 ? String(done.reps) : planned,
+    seconds: String(e.seconds ?? ""),
+    weight: done && done.weight > 0 ? String(done.weight) : "",
   };
 }
 
-// Typing a date on the number pad: the slashes are added automatically.
-function maskDMY(text: string): string {
-  const digits = text.replace(/\D/g, "").slice(0, 8);
-  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join("/");
+function rowsFor(e: FormExercise): ExerciseRows {
+  const range = e.repsMax ? Array.from({ length: e.repsMax - e.reps + 1 }, (_, i) => e.reps + i) : null;
+  const base = { exercise: e, range, left: e.left };
+  if (e.logged) {
+    return {
+      ...base,
+      note: e.logged.note,
+      sets: e.logged.sets.map((s) => {
+        const values = { reps: String(s.reps), seconds: String(s.seconds ?? ""), weight: s.weight > 0 ? String(s.weight) : "" };
+        // Clearing the weight means no weight; cleared reps go back to what was saved.
+        return { ...values, hint: { ...values, weight: "" }, done: s.seconds !== null };
+      }),
+    };
+  }
+  const count = Math.max(e.sets, e.last?.sets.length ?? 0);
+  return {
+    ...base,
+    note: "",
+    sets: Array.from({ length: count }, (_, i) => ({ ...EMPTY, hint: hintFor(e, i), done: false })),
+  };
+}
+
+/** What a row is saved with: what was typed, or else the gray value. A gray range is not a number to save. */
+function resolved(s: Row): Values {
+  return {
+    reps: s.reps || (/^\d+$/.test(s.hint.reps) ? s.hint.reps : ""),
+    seconds: s.seconds || s.hint.seconds,
+    weight: s.weight || s.hint.weight,
+  };
+}
+
+/** A typed or gray number as shown: "12", or "12+12" in x+x. A range (and an empty field) stays as it is. */
+function shown(text: string, pair: boolean): string {
+  const n = Number(text);
+  return pair && text !== "" && Number.isFinite(n) ? pairText(n, true) : text;
 }
 
 const cell =
   "w-full rounded-md border border-gray-300 bg-white px-2 py-1.5 text-center text-base placeholder:text-gray-400 focus:border-blue-500 focus:outline-none";
 
 /**
+ * A number field. In x+x the coach types the number of one side, and when they
+ * leave the field it shows as 12+12.
+ */
+function NumberField({
+  value,
+  hint,
+  pair,
+  onChange,
+  ...props
+}: {
+  value: string;
+  hint: string;
+  pair: boolean;
+  onChange: (text: string) => void;
+  inputMode: "numeric" | "decimal";
+  "aria-label": string;
+  className: string;
+}) {
+  const [typing, setTyping] = useState(false);
+  const ref = useRef<HTMLInputElement>(null);
+  // Selected after the field went back from 12+12 to 12, so typing replaces it.
+  useLayoutEffect(() => {
+    if (typing) ref.current?.select();
+  }, [typing]);
+  return (
+    <input
+      ref={ref}
+      {...props}
+      value={typing ? value : shown(value, pair)}
+      placeholder={shown(hint, pair)}
+      onFocus={() => setTyping(true)}
+      onBlur={() => setTyping(false)}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+/**
  * A row for each set of each exercise, with reps and weight (kg), and a note
  * on each exercise. The fields start empty, with last time's values in gray
- * (or the planned reps when the exercise was never logged): as many rows as
- * planned, or as last time if there were more. Only what the coach types is
- * saved: an untouched row is left out, and a row typed only in part must be
- * completed. Exercises are grouped by part when there are parts.
- * The exercises of a work method are framed together under its title, with a
- * row for each round.
+ * (or the planned reps when the exercise was never logged). The gray values
+ * are saved too: the coach types only what was different, and deletes a set or
+ * an exercise that was not done. A gray range of reps is not saved; the reps
+ * have to be chosen. In a method by time a round is marked with ✓ instead.
+ * Exercises are grouped by part when there are parts, and the exercises of a
+ * work method are framed together under its title.
+ *
+ * Editing a saved workout (editing) starts from what was logged. The program's
+ * exercises that are not in it can be added.
  */
 export function LogWorkoutForm({
   programId,
   sessionId,
+  editing,
   initialDate,
+  initialNotes,
   exercises,
 }: {
   programId: string;
   sessionId: string | null;
+  editing: boolean;
   initialDate: string;
-  exercises: {
-    id: string;
-    name: string;
-    part: string | null;
-    sets: number;
-    reps: number;
-    repsMax: number | null;
-    method: Method | null;
-    last: { date: string; sets: LastSet[] } | null;
-  }[];
+  initialNotes: string;
+  exercises: FormExercise[];
 }) {
-  const [rows, setRows] = useState<ExerciseRows[]>(() =>
-    exercises.map((e) => {
-      const base = {
-        last: e.last,
-        planned: { reps: e.repsMax ? `${e.reps}–${e.repsMax}` : String(e.reps), seconds: String(e.method?.seconds ?? "") },
-      };
-      const count = Math.max(e.sets, e.last?.sets.length ?? 0);
-      return {
-        exerciseId: e.id,
-        name: e.name,
-        part: e.part,
-        method: e.method,
-        range: e.repsMax ? Array.from({ length: e.repsMax - e.reps + 1 }, (_, i) => e.reps + i) : null,
-        note: "",
-        sets: Array.from({ length: count }, (_, i) => ({ ...EMPTY, hint: hintFor(base, i) })),
-        ...base,
-      };
-    }),
-  );
+  const [rows, setRows] = useState<ExerciseRows[]>(() => exercises.map(rowsFor));
   const [date, setDate] = useState(initialDate);
   const [editingDate, setEditingDate] = useState(false);
   const [dateInput, setDateInput] = useState("");
   const [dateError, setDateError] = useState("");
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(initialNotes);
   const [error, setError] = useState("");
-  // Rows typed only in part, marked in red after "שמור" ("exercise-set").
+  // Rows with a weight but no reps, marked in red after "שמור" ("exercise-set").
   const [incomplete, setIncomplete] = useState<Set<string>>(new Set());
   const [saving, startSaving] = useTransition();
 
@@ -130,16 +200,22 @@ export function LogWorkoutForm({
         if (i !== ex) return r;
         const above = r.sets.at(-1);
         const hint =
-          r.last?.sets[r.sets.length] || !above
-            ? hintFor(r, r.sets.length)
+          r.exercise.last?.sets[r.sets.length] || !above
+            ? hintFor(r.exercise, r.sets.length)
             : {
                 reps: above.reps || above.hint.reps,
                 seconds: above.seconds || above.hint.seconds,
                 weight: above.weight || above.hint.weight,
               };
-        return { ...r, sets: [...r.sets, { ...EMPTY, hint }] };
+        return { ...r, sets: [...r.sets, { ...EMPTY, hint, done: false }] };
       }),
     );
+
+  // The trash button: the exercise is left out of this workout only.
+  const setLeft = (ex: number, left: boolean) => {
+    setIncomplete(new Set());
+    setRows((prev) => prev.map((r, i) => (i !== ex ? r : { ...r, left })));
+  };
 
   const updateNote = (ex: number, note: string) => setRows((prev) => prev.map((r, i) => (i !== ex ? r : { ...r, note })));
 
@@ -160,29 +236,32 @@ export function LogWorkoutForm({
     setEditingDate(false);
   };
 
-  // A row is missing a field when something in it was typed, but not the reps
-  // (or seconds), or not the weight while last time had one.
-  const isIncomplete = (r: ExerciseRows, s: Row) => {
-    const byTime = r.method?.seconds != null;
-    const amount = byTime ? s.seconds : s.reps;
-    if (!s.reps && !s.seconds && !s.weight) return false;
-    return !amount || (!s.weight && s.hint.weight !== "");
-  };
-
   const save = () => {
     setError("");
-    const missing = new Set<string>();
-    rows.forEach((r, ex) => r.sets.forEach((s, set) => isIncomplete(r, s) && missing.add(`${ex}-${set}`)));
-    setIncomplete(missing);
-    if (missing.size > 0) {
-      const [ex, set] = [...missing][0].split("-").map(Number);
-      const r = rows[ex];
-      setError(`יש להשלים את ${r.method ? "סבב" : "סט"} ${set + 1} ב-${r.name}.`);
+    setIncomplete(new Set());
+    const present = rows.map((r, ex) => ({ ...r, ex })).filter((r) => !r.left);
+    // A weight was typed, but the reps are still a gray range.
+    const missing = present.flatMap((r) =>
+      r.exercise.seconds !== null ? [] : r.sets.flatMap((s, set) => (s.weight && !resolved(s).reps ? [{ r, set }] : [])),
+    );
+    if (missing.length > 0) {
+      const { r, set } = missing[0];
+      setIncomplete(new Set(missing.map((m) => `${m.r.ex}-${m.set}`)));
+      setError(`יש לבחור חזרות ב${r.exercise.method ? "סבב" : "סט"} ${set + 1} של ${r.exercise.name}.`);
       return;
     }
-    // Only the rows the coach typed in; the gray values are not saved.
-    const typed = rows.map((r) => ({ ...r, sets: r.sets.filter((s) => s.reps || s.seconds || s.weight) }));
-    if (typed.every((r) => r.sets.length === 0)) {
+    const done = present.map((r) => ({
+      exercise: r.exercise,
+      note: r.note,
+      sets: r.sets.filter((s) => (r.exercise.seconds !== null ? s.done : resolved(s).reps !== "")).map(resolved),
+    }));
+    // A note is saved with its exercise's sets, so it would be lost without any.
+    const lost = done.find((d) => d.sets.length === 0 && d.note.trim() !== "");
+    if (lost) {
+      setError(`כתבת הערה ל-${lost.exercise.name}, אבל לא נרשם בו אף ${lost.exercise.method ? "סבב" : "סט"}.`);
+      return;
+    }
+    if (done.every((d) => d.sets.length === 0)) {
       setError("לא נרשם אף סט.");
       return;
     }
@@ -190,17 +269,19 @@ export function LogWorkoutForm({
       const result = await logWorkout(programId, sessionId, {
         date,
         notes,
-        exercises: typed.map((r) => ({
-          exerciseId: r.exerciseId,
-          note: r.note,
-          sets: r.sets.map((s) => ({
+        editing,
+        exercises: done.map((d) => ({
+          exerciseId: d.exercise.exerciseId,
+          loggedIndex: d.exercise.loggedIndex,
+          note: d.note,
+          sets: d.sets.map((s) => ({
             reps: parseInt(s.reps, 10) || 0,
             seconds: parseInt(s.seconds, 10) || 0,
-            weight: parseFloat(s.weight.replace(",", ".")) || 0,
+            weight: parseFloat(s.weight) || 0,
           })),
         })),
       });
-      // On success the server moves on to the workouts list.
+      // On success the server moves on to the workouts list, or to the edited workout.
       if (result?.error) setError(result.error);
     });
   };
@@ -209,20 +290,51 @@ export function LogWorkoutForm({
   const groups: { row: ExerciseRows; ex: number }[][] = [];
   rows.forEach((row, ex) => {
     const last = groups.at(-1);
-    if (row.method && last?.[0].row.method?.id === row.method.id) last.push({ row, ex });
+    const method = row.exercise.method;
+    if (method && last?.[0].row.exercise.method?.id === method.id) last.push({ row, ex });
     else groups.push([{ row, ex }]);
   });
 
   const exerciseSection = (r: ExerciseRows, ex: number) => {
-    const inMethod = r.method !== null;
-    const byTime = r.method?.seconds != null;
+    const e = r.exercise;
+    const inMethod = e.method !== null;
+    const byTime = e.seconds !== null;
+    const frame = inMethod ? "py-3" : "rounded-xl border border-gray-200 bg-white p-4";
+    if (r.left) {
+      // Left out: one line, with a button that brings it back.
+      return (
+        <section key={ex} className={`${frame} flex items-center gap-3`}>
+          <p className="min-w-0 flex-1 text-sm text-gray-500">
+            <span className={e.left ? "" : "line-through"}>{e.name}</span> · {e.left ? "לא נרשם באימון הזה" : "נמחק מהאימון הזה"}
+          </p>
+          <button type="button" onClick={() => setLeft(ex, false)} className="shrink-0 text-sm font-medium text-blue-700">
+            {e.left ? "הוסף" : "החזר"}
+          </button>
+        </section>
+      );
+    }
     return (
-      <section key={r.exerciseId} className={inMethod ? "py-1" : "rounded-xl border border-gray-200 bg-white p-4"}>
-        <h2 className="font-semibold text-gray-900">{r.name}</h2>
-        <p className="mb-3 text-sm text-gray-500">{r.last ? `בפעם הקודמת: ${formatDMY(r.last.date)}` : "עדיין לא נרשם"}</p>
-        <div className="grid grid-cols-[2.5rem_1fr_1fr_2rem] items-center gap-2 text-sm">
+      <section key={ex} className={frame}>
+        <div className="flex items-start gap-3">
+          <h2 className="min-w-0 flex-1 font-semibold text-gray-900">{e.name}</h2>
+          <button
+            type="button"
+            onClick={() => setLeft(ex, true)}
+            aria-label={`מחיקת ${e.name} מהאימון`}
+            title="מחיקה מהאימון"
+            className="shrink-0 rounded-md border border-blue-300 bg-white px-3 py-1 text-blue-800 hover:bg-blue-50"
+          >
+            <TrashIcon />
+          </button>
+        </div>
+        {!e.logged && (
+          <p className="text-sm text-gray-500">
+            {e.last ? `בפעם הקודמת: ${formatDMY(e.last.date)}` : `עדיין לא נרשם${r.range ? ". יש לבחור חזרות בכל סט." : ""}`}
+          </p>
+        )}
+        <div className="mt-3 grid grid-cols-[2.5rem_1fr_1fr_2rem] items-center gap-2 text-sm">
           <span className="text-center font-medium text-gray-500">{inMethod ? "סבב" : "סט"}</span>
-          <span className="text-center font-medium text-gray-500">{byTime ? "שניות" : "חזרות"}</span>
+          <span className="text-center font-medium text-gray-500">{byTime ? "בוצע" : "חזרות"}</span>
           <span className="text-center font-medium text-gray-500">משקל (ק&quot;ג)</span>
           <span />
           {r.sets.map((s, set) => {
@@ -231,47 +343,61 @@ export function LogWorkoutForm({
               <div key={set} className="contents">
                 <span className="text-center font-bold text-blue-700">{set + 1}</span>
                 {byTime ? (
-                  <input
-                    inputMode="numeric"
-                    aria-label={`שניות, סבב ${set + 1}`}
-                    value={s.seconds}
-                    placeholder={s.hint.seconds}
-                    onChange={(e) => updateSet(ex, set, { seconds: e.target.value.replace(/\D/g, "") })}
-                    onFocus={(e) => e.target.select()}
-                    className={cellClass}
-                  />
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={s.done}
+                    aria-label={`בוצע, סבב ${set + 1}`}
+                    onClick={() => updateSet(ex, set, { done: !s.done })}
+                    className="flex items-center justify-center gap-2 py-0.5"
+                  >
+                    <span
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg border-2 text-lg font-bold ${
+                        s.done ? "border-blue-600 bg-blue-600 text-white" : "border-gray-400 bg-white"
+                      }`}
+                    >
+                      {s.done && "✓"}
+                    </span>
+                    {/* A round that was logged with other seconds than planned keeps them. */}
+                    {resolved(s).seconds !== String(e.seconds) && <span className="text-gray-500">{resolved(s).seconds} שנ׳</span>}
+                  </button>
                 ) : r.range ? (
                   <select
                     aria-label={`חזרות, סט ${set + 1}`}
                     value={s.reps}
-                    onChange={(e) => updateSet(ex, set, { reps: e.target.value })}
+                    onChange={(ev) => updateSet(ex, set, { reps: ev.target.value })}
                     className={`${cellClass} ${s.reps ? "" : "text-gray-400"}`}
                   >
-                    <option value="">{s.hint.reps}</option>
-                    {r.range.map((n) => (
+                    <option value="">{shown(s.hint.reps, e.pair.reps)}</option>
+                    {/* Reps that were logged outside today's range stay in the list. */}
+                    {(s.reps && !r.range.includes(Number(s.reps)) ? [Number(s.reps), ...r.range] : r.range).map((n) => (
                       <option key={n} value={n} className="text-gray-900">
-                        {n}
+                        {pairText(n, e.pair.reps)}
                       </option>
                     ))}
                   </select>
                 ) : (
-                  <input
+                  <NumberField
                     inputMode="numeric"
                     aria-label={`חזרות, סט ${set + 1}`}
                     value={s.reps}
-                    placeholder={s.hint.reps}
-                    onChange={(e) => updateSet(ex, set, { reps: e.target.value.replace(/\D/g, "") })}
-                    onFocus={(e) => e.target.select()}
+                    hint={s.hint.reps}
+                    pair={e.pair.reps}
+                    onChange={(text) => updateSet(ex, set, { reps: text.replace(/\D/g, "") })}
                     className={cellClass}
                   />
                 )}
-                <input
+                <NumberField
                   inputMode="decimal"
                   aria-label={`משקל, סט ${set + 1}`}
-                  placeholder={s.hint.weight}
                   value={s.weight}
-                  onChange={(e) => updateSet(ex, set, { weight: e.target.value.replace(",", ".").replace(/[^\d.]/g, "") })}
-                  onFocus={(e) => e.target.select()}
+                  hint={s.hint.weight}
+                  pair={e.pair.weight}
+                  // A weight typed in a round by time means the round was done.
+                  onChange={(text) => {
+                    const weight = text.replace(",", ".").replace(/[^\d.]/g, "");
+                    updateSet(ex, set, weight && byTime ? { weight, done: true } : { weight });
+                  }}
                   className={cellClass}
                 />
                 <button
@@ -289,13 +415,14 @@ export function LogWorkoutForm({
         <button type="button" onClick={() => addSet(ex)} className="mt-3 text-sm font-medium text-blue-700">
           {inMethod ? "+ הוסף סבב" : "+ הוסף סט"}
         </button>
-        <input
-          aria-label={`הערה לתרגיל ${r.name}`}
+        <textarea
+          aria-label={`הערה לתרגיל ${e.name}`}
           placeholder="הערה לתרגיל"
+          rows={2}
           maxLength={1000}
           value={r.note}
-          onChange={(e) => updateNote(ex, e.target.value)}
-          className={`${input} mt-3`}
+          onChange={(ev) => updateNote(ex, ev.target.value)}
+          className={`${input} field-sizing-content mt-3`}
         />
       </section>
     );
@@ -348,17 +475,21 @@ export function LogWorkoutForm({
         <p className="rounded-xl border border-gray-200 bg-white p-6 text-center text-sm text-gray-400">אין תרגילים בתוכנית</p>
       )}
 
+      {rows.length > 0 && !editing && (
+        <p className="text-sm text-gray-600">מה שבאפור נשמר כמו שהוא. משנים רק מה שהיה אחרת, ומוחקים מה שלא בוצע.</p>
+      )}
+
       {groups.map((group) => {
         const first = group[0];
+        const { part, method } = first.row.exercise;
         const partTitle =
-          first.row.part !== null && first.row.part !== rows[first.ex - 1]?.part ? (
+          part !== null && part !== rows[first.ex - 1]?.exercise.part ? (
             <h2 className={`text-lg font-semibold text-blue-900 ${first.ex > 0 ? "border-t-2 border-blue-200 pt-4" : ""}`}>
-              {first.row.part}
+              {part}
             </h2>
           ) : null;
-        const method = first.row.method;
         return (
-          <div key={first.row.exerciseId} className="space-y-4">
+          <div key={first.ex} className="space-y-4">
             {partTitle}
             {method ? (
               <div className="overflow-hidden rounded-xl border-2 border-blue-300 bg-white">
@@ -386,7 +517,7 @@ export function LogWorkoutForm({
 
       {error && <p className="text-sm text-red-600">{error}</p>}
       <button type="button" onClick={save} disabled={saving} className={`${primaryButton} w-full py-3 text-base`}>
-        שמור אימון
+        {editing ? "שמור שינויים" : "שמור אימון"}
       </button>
     </div>
   );

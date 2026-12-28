@@ -1,8 +1,11 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
+import { secondaryButton } from "@/components/forms";
 import { Card, PageHeader } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { formatDMY, toYMD } from "@/lib/dates";
-import { bestSet, changeFromLast, exerciseKey, getTraineeHistory, isNewRecord, measureOf } from "@/lib/progress";
+import { pairText, setVolume } from "@/lib/pairs";
+import { bestSet, changeFromLast, exerciseKey, getTraineeHistory, isNewRecord, measureOf, volumeOf } from "@/lib/progress";
 import { getOwnedSession } from "@/lib/training";
 
 // Up to two decimals, with thousands separators (as in the first version).
@@ -47,7 +50,6 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
     else groups.push([ex]);
   }
   const notes = new Map(session.exerciseNotes.map((n) => [n.exerciseIndex, n.text]));
-  const volume = (sets: { reps: number; weight: number }[]) => sets.reduce((a, s) => a + s.reps * s.weight, 0);
   const program = session.program;
 
   // Each exercise compared with its workout before this one.
@@ -69,13 +71,18 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
         title={`אימון ${formatDMY(toYMD(session.date))}`}
         subtitle={`${program.trainee.name} · ${program.name}`}
         back={{ href: `/programs/${program.id}?tab=workouts`, label: program.name }}
+        action={
+          <Link href={`/programs/${program.id}/log?session=${session.id}&edit=1`} className={`${secondaryButton} shrink-0`}>
+            ערוך
+          </Link>
+        }
       />
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           {[
             { value: num(exercises.length), label: "תרגילים" },
             { value: num(session.sets.length), label: "סטים" },
-            { value: num(volume(session.sets)), label: 'ק"ג נפח' },
+            { value: num(volumeOf(session.sets)), label: 'ק"ג נפח' },
           ].map((s) => (
             <div key={s.label} className="rounded-xl border border-gray-200 bg-white p-3 text-center">
               <p className="text-xl font-bold text-blue-700">{s.value}</p>
@@ -124,14 +131,14 @@ export default async function WorkoutPage({ params }: PageProps<"/workouts/[sess
                     {ex.sets.map((s) => (
                       <tr key={s.id} className="odd:bg-gray-50">
                         <td className="py-1.5 font-bold text-blue-700">{s.setNumber}</td>
-                        <td className="py-1.5">{byTime ? s.seconds : s.reps}</td>
-                        <td className="py-1.5">{num(s.weight)}</td>
-                        {!byTime && <td className="py-1.5 font-medium">{num(s.reps * s.weight)}</td>}
+                        <td className="py-1.5">{byTime ? s.seconds : pairText(s.reps, s.pairReps)}</td>
+                        <td className="py-1.5">{pairText(s.weight, s.pairWeight)}</td>
+                        {!byTime && <td className="py-1.5 font-medium">{num(setVolume(s))}</td>}
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volume(ex.sets))} ק&quot;ג</p>}
+                {!byTime && <p className="mt-3 text-sm font-medium text-gray-700">נפח כולל: {num(volumeOf(ex.sets))} ק&quot;ג</p>}
                 {notes.has(ex.index) && (
                   <p className="mt-2 whitespace-pre-line text-sm text-gray-600">הערה: {notes.get(ex.index)}</p>
                 )}

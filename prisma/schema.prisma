@@ -63,13 +63,17 @@ model Trainee {
   @@index([coachId])
 }
 
-// A monthly training program of one trainee.
+// A training program of one trainee. It is made for a month, and its dates can
+// then be moved, extended or shortened.
 model Program {
   id         String           @id @default(cuid())
   traineeId  String
   trainee    Trainee          @relation(fields: [traineeId], references: [id], onDelete: Cascade)
   name       String
   month      String // "YYYY-MM"
+  // The first and last day. At first the whole month; the coach can change them.
+  startDate  DateTime         @db.Date
+  endDate    DateTime         @db.Date
   // Fixed training days: 0 = Sunday ... 5 = Friday. Empty when not chosen.
   weeklyDays Int[]
   createdAt  DateTime         @default(now())
@@ -139,6 +143,10 @@ model Exercise {
   targetSets    Int
   targetReps    Int // the reps, or the lowest number of a range
   targetRepsMax Int? // the highest number of a range; empty for a single number
+  // Shown as x+x: the weight (two dumbbells, 10+10) and the reps (each side
+  // works separately, 8+8). Empty: decided by the exercise's name (src/lib/pairs.ts).
+  pairWeight    Boolean?
+  pairReps      Boolean?
   notes         String?
   position      Int // order in the program
   methodId      String?
@@ -184,6 +192,10 @@ model SetLog {
   reps          Int // 0 in a TIME method
   seconds       Int? // TIME method: the seconds of work done
   weight        Float // kg, may be a decimal such as 12.5
+  // Logged as x+x, copied from the exercise. The numbers are of one side: a
+  // weight of 10 is 10+10, and 8 reps are 8+8.
+  pairWeight    Boolean        @default(false)
+  pairReps      Boolean        @default(false)
   // The work method, copied like the names: its id groups its exercises, and
   // its label (such as "EMOM · כל 1:30 · 6 סבבים") is shown above them.
   methodId      String?
