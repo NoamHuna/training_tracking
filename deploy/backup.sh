@@ -5,7 +5,9 @@ set -e
 
 while true; do
   FILE="/backups/training-$(date -u +%Y-%m-%d-%H%M).sql.gz"
-  if pg_dump --no-owner | gzip > "$FILE.tmp"; then
+  # Compressed by pg_dump itself: in "pg_dump | gzip" a failed copy would look
+  # like a good one (an empty file), and push out the real backups.
+  if pg_dump --no-owner --compress=6 --file="$FILE.tmp"; then
     mv "$FILE.tmp" "$FILE"
     echo "Backup saved: $(basename "$FILE")"
   else

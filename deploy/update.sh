@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 echo "==> Getting the newest code from GitHub"
 git pull --ff-only
 
+# Restarting the backup also makes a copy right away, before the new version
+# changes the database, and loads backup.sh if it was updated.
+echo "==> Saving a backup before the update"
+docker compose -f docker-compose.prod.yml up -d --force-recreate backup
+
 echo "==> Building and restarting (a few minutes)"
 docker compose -f docker-compose.prod.yml up -d --build
 

@@ -5,7 +5,7 @@ The server runs four Docker containers from `docker-compose.prod.yml`:
 - `db`: PostgreSQL (the data, in the Docker volume `trainingtracking-prod_db-data`).
 - `app`: the app, built from `Dockerfile` (`next start`). Runs migrations on every start.
 - `caddy`: receives ports 80/443, gets the https certificate by itself, passes requests to `app` (`deploy/Caddyfile`).
-- `backup`: a compressed copy of the database once a day in `backups/`, the 14 newest are kept (`deploy/backup.sh`).
+- `backup`: a compressed copy of the database once a day, and before every `deploy/update.sh`, in `backups/`, the 14 newest are kept (`deploy/backup.sh`).
 
 Settings and passwords are in `.env` on the server (from `deploy/server.env.example`), never in git.
 
